@@ -26,7 +26,7 @@ the commits that changed these. Then:
   first, its own sockets after.
 - **Custom middleware** takes `*http.Call` (`before`, `after`) and
   `http.Next` (`around`). netcode only uses the built-ins, whose
-  `.middleware()` is unchanged.
+  `.middleware()` is unchanged; a 429's `Retry-After` is now the wait, not `1`.
 - **quic-zig, once:** it can take quic-zig from `http.module("quic")` and
   drop its own pin, so a bump of this package is the only one.
 - **Request state, kept:** a `http.quic.Pendings` per loop beside its

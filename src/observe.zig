@@ -44,17 +44,15 @@ pub const RequestId = struct {
     const max_len = 128;
 
     pub fn middleware(self: *const RequestId) Middleware {
-        return .{ .ctx = self, .before = take, .after = echo };
+        return .init(self);
     }
 
-    fn take(ctx: ?*const anyopaque, call: *Call) !void {
-        const self: *const RequestId = @ptrCast(@alignCast(ctx.?));
+    pub fn before(self: *const RequestId, call: *Call) !void {
         const given = if (call.request.from_proxy) call.request.header(self.header) else null;
         try call.setLocal(Id, .{ .text = if (given != null and usable(given.?)) given.? else try fresh(call.response.arena) });
     }
 
-    fn echo(ctx: ?*const anyopaque, call: *Call) void {
-        const self: *const RequestId = @ptrCast(@alignCast(ctx.?));
+    pub fn after(self: *const RequestId, call: *Call) void {
         const id = call.local(Id) orelse return;
         call.response.setHeader(self.header, id.text) catch {};
     }
@@ -126,11 +124,14 @@ pub const Metrics = struct {
     }
 
     pub fn middleware(self: *Metrics) Middleware {
-        return .{ .ctx = self, .before = stamp, .after = record };
+        return .init(self);
     }
 
-    fn record(ctx: ?*const anyopaque, call: *Call) void {
-        const self: *Metrics = @ptrCast(@alignCast(@constCast(ctx.?)));
+    pub fn before(_: *Metrics, call: *Call) !void {
+        return stamp(null, call);
+    }
+
+    pub fn after(self: *Metrics, call: *Call) void {
         self.add(.{ .route = call.route, .method = call.request.method, .status = call.response.status }, elapsed(call) orelse 0);
     }
 

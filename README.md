@@ -244,6 +244,18 @@ const api = try (try router.scope("/api").blocking(io, .{})).with(&.{.{ .ctx = &
 try api.get("/me", {}, profile);
 ```
 
+Middleware with state of its own is a type with the hooks it needs, and
+`http.Middleware.init(&v)` hands each its `v`:
+
+```zig
+const Session = struct {
+    db: *Db,
+    pub fn around(self: *const Session, next: http.Next) !void { ... }
+};
+const session: Session = .{ .db = &db };
+const api = try router.scope("/api").with(&.{.init(&session)});
+```
+
 The built-ins:
 
 ```zig
@@ -256,9 +268,16 @@ try admin.get("/stats", app, stats);
 - `http.Bearer`: `Authorization: Bearer <token>`, or 401.
 - `http.Cors`: listed origins read the answers, others get 403, and
   preflights are answered. A known path answers OPTIONS with `Allow`.
-- `http.RateLimit`: a token bucket per client, or 429. An IPv6 client is
-  its `/64` (`ip6_prefix`); past `max_clients` busy at once, a new one is
-  turned away rather than everyone's bucket starting over.
+- `http.RateLimit`: a token bucket per client, or 429 with `Retry-After`;
+  every answer has `X-RateLimit-Limit` and `X-RateLimit-Remaining`.
+  `.init(gpa, per_second, burst)`, or `.per(gpa, 100, .fromSeconds(3600))`.
+  Two in the list hold a request to both, and the headers are the tighter
+  one's. With a `key`, a client is who's signed in, wherever from:
+  `limit.key = byUser`, returning `http.RateLimit.keyOf(user.id)` or null
+  for the address; it then runs around the handler, after the middleware
+  that knows the user. An IPv6 client is its `/64` (`ip6_prefix`); past
+  `max_clients` busy at once, a new one is turned away rather than
+  everyone's bucket starting over.
 - `http.access_log`: a line per answer, the client's address first, then
   what it asked, the status, the time it took and its id. `access_log_json`
   writes the same as a JSON object per line.

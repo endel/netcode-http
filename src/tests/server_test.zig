@@ -115,7 +115,95 @@ test "a rate limit turns a client away once its bucket is empty" {
     try expectEqual(200, (try c.post("/hello", "")).status.?);
     const third = try c.post("/hello", "");
     try expectEqual(429, third.status.?);
-    try expectEqualStrings("1", third.header("retry-after").?);
+    try expectEqualStrings("1000", third.header("retry-after").?);
+}
+
+test "a rate limit's answers say what's left, and two limits hold a request to both" {
+    quic.sys.test_clock = 1000;
+    defer quic.sys.test_clock = null;
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    var burst: http.RateLimit = .per(gpa, 2, .fromSeconds(60));
+    defer burst.deinit();
+    var daily: http.RateLimit = .per(gpa, 3, .fromSeconds(24 * 3600));
+    defer daily.deinit();
+    try (try router.scope("").with(&.{ burst.middleware(), daily.middleware() })).get("/hello", {}, hello);
+    var c: http.testing.Client = .init(gpa, &router);
+    defer c.deinit();
+
+    const first = try c.get("/hello");
+    try expectEqualStrings("2", first.header("x-ratelimit-limit").?);
+    try expectEqualStrings("1", first.header("x-ratelimit-remaining").?);
+    try expectEqualStrings("0", (try c.get("/hello")).header("x-ratelimit-remaining").?);
+    const refused = try c.get("/hello");
+    try expectEqual(429, refused.status.?);
+    try expectEqualStrings("30", refused.header("retry-after").?);
+    try expectEqualStrings("0", refused.header("x-ratelimit-remaining").?);
+
+    // A minute on the burst is back, and the day's is what leaves less.
+    quic.sys.test_clock.? += 60 * std.time.ns_per_s;
+    const fourth = try c.get("/hello");
+    try expectEqual(200, fourth.status.?);
+    try expectEqualStrings("3", fourth.header("x-ratelimit-limit").?);
+    try expectEqualStrings("0", fourth.header("x-ratelimit-remaining").?);
+    quic.sys.test_clock.? += 60 * std.time.ns_per_s;
+    const spent = try c.get("/hello");
+    try expectEqual(429, spent.status.?);
+    try expectEqualStrings("3", spent.header("x-ratelimit-limit").?);
+}
+
+fn visitorKey(call: *http.Call) ?http.RateLimit.Key {
+    const visitor = call.local(Visitor) orelse return null;
+    return http.RateLimit.keyOf(visitor.name);
+}
+
+fn nameVisitorIfAny(_: ?*const anyopaque, call: *http.Call) !void {
+    if (call.request.header("x-visitor")) |name| try call.setLocal(Visitor, .{ .name = name });
+}
+
+test "a rate limit with a key counts by who's asking, wherever from; by address without one" {
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    var limit: http.RateLimit = .per(gpa, 1, .fromSeconds(3600));
+    defer limit.deinit();
+    limit.key = visitorKey;
+    try (try router.scope("").with(&.{ .{ .before = nameVisitorIfAny }, limit.middleware() })).get("/hello", {}, hello);
+    var c: http.testing.Client = .init(gpa, &router);
+    defer c.deinit();
+
+    const ann: []const http.Header = &.{.{ .name = "X-Visitor", .value = "ann" }};
+    const bob: []const http.Header = &.{.{ .name = "X-Visitor", .value = "bob" }};
+    const home = http.Address.parse("203.0.113.7").?;
+    const work = http.Address.parse("198.51.100.9").?;
+    try expectEqual(200, (try c.request(.GET, "/hello", .{ .peer = home, .headers = ann })).status.?);
+    try expectEqual(429, (try c.request(.GET, "/hello", .{ .peer = work, .headers = ann })).status.?);
+    try expectEqual(200, (try c.request(.GET, "/hello", .{ .peer = home, .headers = bob })).status.?);
+    try expectEqual(200, (try c.request(.GET, "/hello", .{ .peer = home })).status.?);
+    try expectEqual(429, (try c.request(.GET, "/hello", .{ .peer = home })).status.?);
+    try expectEqual(200, (try c.request(.GET, "/hello", .{ .peer = work })).status.?);
+}
+
+const Stamp = struct {
+    word: []const u8,
+    seen: u32 = 0,
+
+    pub fn around(self: *Stamp, next: http.Next) !void {
+        self.seen += 1;
+        try next.call.response.setHeader("X-Stamp", self.word);
+        return next.run();
+    }
+};
+
+test "Middleware.init: a type's hooks, handed their value" {
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    var stamp: Stamp = .{ .word = "seen" };
+    try (try router.scope("").with(&.{.init(&stamp)})).get("/hello", {}, hello);
+    var c: http.testing.Client = .init(gpa, &router);
+    defer c.deinit();
+
+    try expectEqualStrings("seen", (try c.get("/hello")).header("x-stamp").?);
+    try expectEqual(1, stamp.seen);
 }
 
 fn whoAmI(ctx: *http.Context(.{})) !void {

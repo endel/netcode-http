@@ -15,6 +15,10 @@
   which quic-zig answers and would have to count.
 - **Readiness.** **In:** `http.Readiness`, a route that turns 503 when
   the app says so, ahead of a drain.
+- **Rate limits.** **In:** per address or a key of the app's, the
+  `X-RateLimit-*` headers, limits stacked. Left: a request the second of
+  two refuses has spent a token of the first; one table shared by several
+  servers.
 - **Tracing:** read and pass on `traceparent`, with OpenTelemetry export as
   an option rather than a dependency.
 - **Auth built-ins:** `Bearer` compares against one fixed token. Wanted:

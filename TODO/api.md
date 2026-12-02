@@ -31,7 +31,8 @@ hold decoded values past their types (`src/endpoint/rules.zig`). Left over:
 ## Middleware
 
 **In:** every hook gets the request's `http.Call`; `call.setLocal(T, value)`
-leaves a value per type for the handler (`ctx.local(T)`); `around` wraps the handler where it runs, on the task in a
+leaves a value per type for the handler (`ctx.local(T)`); `Middleware.init(&v)`
+reads the hooks off `v`'s type; `around` wraps the handler where it runs, on the task in a
 blocking scope; `before` can return an error, answered with its status.
 Left over:
 
@@ -39,9 +40,6 @@ Left over:
   middleware set gets null, not a compile error. A `Spec` naming the
   locals it needs could check the scope's middleware when routes are
   added, if middleware declared what it sets.
-- Writing one means casting `ctx: ?*const anyopaque` by hand, and
-  `@constCast` for state it changes (`RateLimit`). A `Middleware.init(&v)`
-  reading `before`/`around`/`after` off `v`'s type would do the casts.
 
 ## Cookies
 
