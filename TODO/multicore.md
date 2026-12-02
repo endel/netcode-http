@@ -45,11 +45,54 @@ It does not start the next group, even with time to spare.
   - One full macOS run of quic-zig's suite failed before any change of
     this session and not again in a dozen runs since; the test wasn't
     identified.
+- 2026-12-02, group 2 (step 3). Landed: `Config.connected_sockets` in
+  quic-zig, one commit (2dc247e) on branch `connected-sockets`, not
+  merged, not pushed; http's pin not moved, and http needs no change.
+  Tests pass on macOS and Linux, quic-zig's whole suite and http's
+  against the branch (`--fork`). Measured, macOS, HTTP/3 `/health`, 64
+  connections, the pinned build against the branch
+  (`results/h3-connected.txt`): two workers 115k to 140k req/s, 13.5 to
+  9.6 µs of CPU per request; three 118k to 146k, 16.3 to 11.4; six 112k
+  to 135k; ten 101k to 111k. One worker is unchanged (no pool, no
+  sockets). At a fixed 60k req/s p99 is level and CPU per request falls
+  the same way. At full load p99 is higher with it (2.4 against 1.4 ms at
+  two workers): oha has less of the machine left. Left open:
+  - Merge, push and the pin: for the owner to say.
+  - On Linux it is off unless asked for, and then needs dealing: a
+    reuse_port group with connected sockets in it gave 54 of 64 new peers
+    to its first socket (`results/udp3.txt`), and before 6.13 every
+    datagram scans all of the port's sockets. Tested there, not measured.
+  - One file descriptor a connection, and nothing raises the limit: past
+    it, connections stay on the shared socket and the ring, with a
+    warning. Not tested at the limit (EMFILE is reached by code only).
+  - A new socket's strays, between its bind and its connect, are routed
+    by connection id like anything else; no test holds that window open.
+  - On kqueue a socket is read once a wake-up unless the datagram was
+    full size; reading until empty cost 4-5% of CPU per request. Chosen on
+    `/health` alone.
+  - oha with `-q` saw "Remote is closing the connection" on a request or
+    two in 9 runs of 49 on the branch, 2 of 49 on the pinned build. The
+    server sends no GOAWAY outside a drain, so it is the client's own
+    shutdown, but why more often with the branch was not found.
+  - Too many workers still costs throughput and tail (step 5).
 
 ## Where the code is now
 
-quic-zig is pushed and http is pinned to it; http's own commits are local.
+quic-zig main is pushed and http is pinned to it; step 3 is one unpushed
+commit on a quic-zig branch; http's own commits are local.
 
+- **quic-zig**, branch `connected-sockets` at 2dc247e, worktree
+  `../quic-zig/.claude/worktrees/connected-sockets`, cut from main:
+  - `Config.connected_sockets` (`src/conn_socket.zig`, and `event_loop`):
+    once a connection's handshake is done and its path validated, a
+    socket bound to the port and connected to the peer, on its server's
+    loop; its packets leave on it (`SendBatch` carries a socket per
+    packet). Everything read from it is routed by connection id. It
+    follows a peer's move once the new path is validated, and closes with
+    the connection or its handover. `Pool` turns it on where it deals
+    (not Linux) and refuses it with the kernel's balancing
+    (`ConnectedSocketsNeedDealing`).
+  - To build http against it: `zig build --fork=<that worktree>`.
 - **quic-zig**, main at 5e0d568 (the `http1-pool` branch, merged; its
   worktree `../quic-zig/.claude/worktrees/http1-pool` is still there):
   - 0d5c4e4 `http1.Pool` (a server per thread; Linux binds a listener each
@@ -192,6 +235,15 @@ What `SteerWorker`/`SteerRouter` do in the tests, exported:
 
 ### 3. Connected sockets (quic-zig)
 
+Done, as "Where the code is now" says; `udp3.py` is the prototype it
+started with. What that changed below: a socket's strays are not
+forwarded specially, they are routed by connection id like every
+datagram; the socket is opened after the handshake, not at ownership, so
+a handshake still goes through the dealer and the ring; and macOS wants
+sends on it without an address (EISCONN) and refuses a second socket
+connected to the same peer (EADDRINUSE), so a connection handed to
+another server drops its socket first.
+
 Removes the router from the packet path on macOS, and the per-packet copy.
 
 - Once a worker owns a connection: a socket bound to the port with
@@ -281,7 +333,8 @@ No `--fork`, no knobs in the app, defaults only.
 
 ## Not known yet
 
-- Connected sockets inside quic-zig (step 3 starts by finding out).
+- Connected sockets on Linux, measured; and anywhere at thousands of
+  connections or at the descriptor limit.
 - HTTP/3 on Linux: the tests pass there; nothing was measured.
 - Server ceilings for HTTP/3: every multi-worker number was client-bound.
 - quinn at anything but its defaults.
@@ -300,9 +353,11 @@ No `--fork`, no knobs in the app, defaults only.
 - `h3-pool/`: the router-and-workers HTTP/3 prototype; builds against
   this repo by path.
 - `h3-server/`: `/health` on `http.Server` with `workers` and `tls`,
-  `http` in `h3.py`. Build both with `-Drelease`: without it they are
+  `http` in `h3.py` (`BIN=label=path` adds other builds of it, `Q` fixes
+  the request rate). Build both with `-Drelease`: without it they are
   debug builds, five times slower.
 - `run.py`, `apps.py` (the two Topcoat apps by thread count), `h3.py`,
-  `udp.py`, `udp2.py`; `results/` holds the tables quoted here.
+  `udp.py`, `udp2.py`, `udp3.py` (what a connected socket beside the
+  port's shared ones does); `results/` holds the tables quoted here.
 - Per request work in the responders: `WORK=0` light, `20000` about 45 µs,
   `100000` about 220 µs.

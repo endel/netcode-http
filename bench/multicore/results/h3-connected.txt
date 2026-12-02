@@ -1,0 +1,49 @@
+# Connected sockets (step 3), macOS, 2026-12-02. h3.py with BIN=: "main" is h3-server on
+# quic-zig 5e0d568, "conn" on branch connected-sockets (2dc247e), "drain" the same reading
+# each connection's socket until it is empty. One worker is not a pool: no connected sockets.
+# The Mac was busy throughout (load 6-20); orderings held in every round.
+
+HTTP/3 /health, -p 1, load 6
+conns server        thr    req/s  p50 ms  p99 ms cores cpu us/req
+   64 main            1    93856   0.641   1.317  0.97       10.4
+   64 conn            1    93792   0.641   1.300  0.97       10.4
+   64 main            2   115198   0.507   1.402  1.52       13.5
+   64 conn            2   140224   0.346   2.449  1.36        9.6
+   64 main            3   118431   0.458   2.365  2.01       16.3
+   64 conn            3   146209   0.305   3.379  1.66       11.4
+   64 main            4   120022   0.385   3.313  2.25       18.7
+   64 conn            4   134198   0.262   4.943  1.77       13.0
+   64 main            6   111888   0.336   5.572  2.56       22.6
+   64 conn            6   135407   0.236   5.943  2.02       14.9
+   64 main            0   100980   0.329   7.331  2.86       28.7
+   64 conn            0   111195   0.238   8.658  2.14       19.2
+
+Reading once a wake-up against draining, load 11-20
+conns server        thr    req/s  p50 ms  p99 ms cores cpu us/req
+   16 main            2    73852   0.182   0.662  1.30       17.3
+   16 conn            2    89600   0.159   0.442  1.22       13.6
+   16 drain           2    85875   0.163   0.499  1.21       14.2
+   16 main            3    77324   0.185   0.517  1.74       21.9
+   16 conn            3    83297   0.166   0.560  1.41       17.2
+   16 drain           3    82908   0.163   0.610  1.50       17.6
+   64 main            2   106272   0.510   2.187  1.51       14.3
+   64 conn            2   123463   0.367   3.222  1.28       10.4
+   64 drain           2   120193   0.372   3.480  1.31       10.9
+   64 main            3    98460   0.461   3.613  1.75       17.2
+   64 conn            3   121524   0.317   4.694  1.46       12.0
+   64 drain           3   118940   0.339   4.506  1.52       12.6
+
+The same load for both, Q=60000
+conns server        thr    req/s  p50 ms  p99 ms cores cpu us/req
+   64 main            2    59993   0.590   1.925  0.87       14.5
+   64 conn            2    59981   0.566   1.617  0.64       10.6
+   64 main            3    59990   0.583   1.671  1.02       17.1
+   64 conn            3    59989   0.565   1.725  0.72       12.1
+   64 main            1    59987   0.696   2.215  0.68       11.3
+   64 conn            1    59990   0.695   1.791  0.67       11.1
+
+With Q, oha reports "HTTP3 Stream: Remote is closing the connection" for one or two
+requests in some runs, on both builds: 2 runs of 49 on main, 9 of 49 on conn. h3's client
+raises it for a request made once the connection is closing, by its own shutdown or the
+server's GOAWAY, and this server sends GOAWAY only when draining, which it never does here.
+Why conn sees it more often was not found.

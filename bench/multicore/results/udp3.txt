@@ -1,0 +1,29 @@
+# udp3.py, 2026-12-02
+darwin
+A. new socket, before connect: took 8 of 8 of another peer's; source kept | after connect: its peer's 1 another's 0 | shared [0, 0, 0, 1]
+B. send without an address: ok | sendto its peer: EISCONN | sendto another: EISCONN
+   peer received 1 from port True | the other received 0
+C. second socket, same peer: connect EADDRINUSE
+   peer's 8 went: first 8 second 0 shared [0, 0, 0, 0]
+D. connect again to a new peer: ok
+   new peer's on it 4 old peer's on it 0 | shared [0, 0, 0, 4]
+E. 32 connected sockets: each got its own True | 64 other peers on shared [0, 0, 0, 64]
+   16 closed: their peers on shared [0, 0, 0, 16] | the rest still own True
+F. peer's port closed: send ok | then recv ECONNREFUSED | recv again EAGAIN | send again ok | readable False
+G. v6 socket, connect to v4-mapped: ok | peer's datagram: shared 0 connected 1 | send ok | received 1
+H. shared socket, sendto a connected socket's peer: ok | received 1
+
+Linux 6.8.0-100-generic
+linux
+A. new socket, before connect: took 0 of 8 of another peer's; source lost or none | after connect: its peer's 1 another's 0 | shared [0, 9, 0, 0]
+B. send without an address: ok | sendto its peer: ok | sendto another: ok
+   peer received 2 from port True | the other received 1
+C. second socket, same peer: connect ok
+   peer's 8 went: first 8 second 0 shared [0, 0, 0, 0]
+D. connect again to a new peer: ok
+   new peer's on it 4 old peer's on it 0 | shared [0, 0, 0, 4]
+E. 32 connected sockets: each got its own True | 64 other peers on shared [62, 1, 0, 1]
+   16 closed: their peers on shared [12, 1, 2, 1] | the rest still own True
+F. peer's port closed: send ok | then recv ECONNREFUSED | recv again EAGAIN | send again ok | readable True
+G. v6 socket, connect to v4-mapped: ok | peer's datagram: shared 0 connected 1 | send ok | received 1
+H. shared socket, sendto a connected socket's peer: ok | received 1
