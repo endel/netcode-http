@@ -75,12 +75,80 @@ It does not start the next group, even with time to spare.
     server sends no GOAWAY outside a drain, so it is the client's own
     shutdown, but why more often with the branch was not found.
   - Too many workers still costs throughput and tail (step 5).
+- 2026-12-02, group 3 (step 4). Landed: the shared ready queue in
+  quic-zig, `http1.Pool`'s `balance = .shared`, one commit on branch
+  `shared-queue`, not merged, not pushed; http's pin not moved, and http
+  needs no change while `auto` doesn't pick it. Tests pass on macOS and
+  Linux, quic-zig's whole suite and http's against the branch
+  (`--fork`); the queue's own tests 150 times over on macOS and 100 on
+  Linux. Measured with `bench/multicore/h1-pool`, the real pool, 64
+  connections (`results/pool-shared-macos.txt`, `pool-shared-linux.txt`):
+  - macOS, a 100k-iteration handler: p99 5.6 ms at 4 threads and 5.9 at
+    10, where dealing gives 8.4 and 22.8 and the prototype 5.6 and 5.4;
+    throughput level (17.5k and 26.3k req/s). At 20k iterations and 10
+    threads, 3.5 ms against 10.7.
+  - macOS, an empty handler: 102k req/s at 4 threads and 94k at 10,
+    level with dealing, at 20.0 and 25.8 µs of CPU per request against
+    17.2 and 20.2, and the prototype's 13.7 and 16.7.
+  - Linux, the VM with oha in it: nothing to choose. Ahead at 4 threads
+    and 20k iterations (p99 2.5 ms against 3.8 for a listener each),
+    behind at 8 threads and 100k (27 ms against 15, dealing 32), where
+    eight workers and the client share eight vCPUs.
+
+  Left open:
+  - Merge, push and the pin: for the owner to say. The branch is cut from
+    main, as `connected-sockets` is; they touch different files.
+  - `auto` doesn't pick it anywhere. That waits for step 6: http keeps a
+    `Host` per worker on the connection's thread.
+  - `event_loop.Pool` can't ask for it, so `workers` with `tls` stays a
+    server per thread for HTTP/1.1. TLS over TCP on the queue works and
+    is tested through `http1.Pool`.
+  - The CPU an empty handler costs over the prototype (6 to 9 µs a
+    request on macOS) wasn't profiled. The queue reports a socket once
+    per change and is never re-armed, unlike the prototype's one-shot
+    events; the two weren't measured against each other.
+  - Handlers with `onHttpExchange` or `onRawOpen` have every request
+    moved to a loop, so they gain nothing; WebSockets move at the
+    upgrade. With loops beside the queue a pool runs twice the threads.
+  - A connection that sends as fast as it is read gives its worker up
+    after 16 rounds; untuned.
+  - `Pool.drain` polls, and waits out a callback that is running.
+  - The seat's lock and `pending` need seq_cst (a request was left
+    unread about once in 100k on this Mac with less). Linux on x86 was
+    never run: the VM is arm64.
+  - No IOCP. Awake workers following load is step 5.
+  - The abort seen once in a full Linux run didn't come back in 16 more.
 
 ## Where the code is now
 
-quic-zig main is pushed and http is pinned to it; step 3 is one unpushed
-commit on a quic-zig branch; http's own commits are local.
+quic-zig main is pushed and http is pinned to it; steps 3 and 4 are one
+unpushed commit each, on two quic-zig branches both cut from main; http's
+own commits are local.
 
+- **quic-zig**, branch `shared-queue` at ed2fa01, worktree
+  `../quic-zig/.claude/worktrees/shared-queue`, cut from main:
+  - `http1.Pool` with `balance = .shared` (`src/http1/shared.zig`,
+    `queue.zig`): one kqueue or epoll that every worker waits on,
+    edge-triggered and never re-armed, one event a wake-up. A `Seat` per
+    connection (lock, deadline, mailbox) says which worker has it; a
+    worker that can't have it leaves what it wanted in the seat's
+    `pending` and the holder sees to it. Each worker has a `Server` of
+    its own as its view (handlers, config, deferred work), which a
+    connection is attached to for as long as that worker serves it.
+  - On the queue: `onHttpRequest`, `onHttpHead` and its answers,
+    static files, TLS over TCP, timeouts (a sweep every 500 ms while any
+    is set), blocked writes, drain. `Exchange.mailbox` is the
+    connection's own there, a post run by whichever worker takes it.
+  - Off it: a WebSocket upgrade, and every request of handlers with
+    `onHttpExchange` or `onRawOpen`, go with their connection, the
+    request unread, to a server on a loop (`Server.give`):
+    `Options.loops` of them beside the queue, as many as workers unless
+    said. `Pool.count` is workers and loops, the workers first
+    (`Pool.queued`).
+  - `auto` doesn't pick it, so http, which takes the default, is
+    unchanged. `event_loop.Pool` (the pool under `tls`) has no way to ask
+    for it yet. Not on Windows.
+  - To build http against it: `zig build --fork=<that worktree>`.
 - **quic-zig**, branch `connected-sockets` at 2dc247e, worktree
   `../quic-zig/.claude/worktrees/connected-sockets`, cut from main:
   - `Config.connected_sockets` (`src/conn_socket.zig`, and `event_loop`):
@@ -115,8 +183,9 @@ commit on a quic-zig branch; http's own commits are local.
   Committed, pinned at quic-zig 5e0d568; passes on macOS and Linux.
 - **topcoat**, `../topcoat/benchmarks/apps/netcode-http` (untracked there):
   uses `workers`; `app.toml` builds with a plain `zig build -Drelease`.
-- **bench/multicore/** here: the prototypes (see its files below), and
-  `h3-server`, the real `http.Server`.
+- **bench/multicore/** here: the prototypes (see its files below),
+  `h3-server`, the real `http.Server`, and `h1-pool`, the real
+  `http1.Pool`.
 
 ## What was measured
 
@@ -261,6 +330,12 @@ Removes the router from the packet path on macOS, and the per-packet copy.
 
 ### 4. The shared ready queue for HTTP/1.1 (quic-zig `http1`)
 
+Done on branch `shared-queue`: see "Progress". What differs from the
+notes below: events are edge-triggered and never re-armed, deadlines are
+per connection and fired by a worker under its lock rather than by
+shutting sockets down, and a WebSocket's connection moves before the
+upgrade is answered, not after.
+
 `bench/multicore/responder/src/shared.zig` is the mechanism, with none of
 a server's duties.
 
@@ -324,7 +399,8 @@ No `--fork`, no knobs in the app, defaults only.
   scenarios level with Axum and those two tails under Axum's.
 - **Minimal responders:** `bench/multicore/run.py` (libxev loops, Tokio
   work-stealing and per-core, the shared-queue prototype), macOS and the
-  VM. The real pool should match the prototype's rows.
+  VM. The real pool should match the prototype's rows. `pool-deal`,
+  `pool-kernel` and `pool-shared` are the real pool's.
 - **HTTP/3:** `bench/multicore/h3.py` with `OHA_H3` naming an oha built
   with `--features http3`. oha is the limit above about 110k req/s here;
   a second machine or a lighter client is needed to see a ceiling.
@@ -352,6 +428,10 @@ No `--fork`, no knobs in the app, defaults only.
 - `h3-quinn/`: `/health` on quinn + h3.
 - `h3-pool/`: the router-and-workers HTTP/3 prototype; builds against
   this repo by path.
+- `h1-pool/`: the responders' request on quic-zig's `http1.Pool`,
+  `BALANCE` one of its (`pool-deal`, `pool-kernel`, `pool-shared` in
+  `run.py`). Build with `-Drelease --fork=<the shared-queue worktree>`
+  until http's pin has it.
 - `h3-server/`: `/health` on `http.Server` with `workers` and `tls`,
   `http` in `h3.py` (`BIN=label=path` adds other builds of it, `Q` fixes
   the request rate). Build both with `-Drelease`: without it they are

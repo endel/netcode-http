@@ -3,13 +3,16 @@ S = os.path.dirname(os.path.abspath(__file__))
 XEV = os.environ.get("XEV", S + "/responder/zig-out/bin/rtxev")
 TOK = os.environ.get("TOK", S + "/tokio/target/release/rttokio")
 SHR = os.environ.get("SHR", S + "/responder/zig-out/bin/rtshared")
+POOL = os.environ.get("POOL", S + "/h1-pool/zig-out/bin/h1pool")
 OHA = os.environ.get("OHA", "oha")
 SERVERS = {"libxev": (XEV, {}), "tokio-mt": (TOK, {"MODE": "mt"}), "tokio-ct": (TOK, {"MODE": "ct"}),
            "shared-1": (SHR, {"BATCH": "1"}), "shared-4": (SHR, {"BATCH": "4"}),
            "baton": (SHR, {"BATCH": "1", "BATON": "1"}),
            "elastic": (SHR, {"BATCH": "1", "ELASTIC": "1"}),
            "elastic40": (SHR, {"BATCH": "1", "ELASTIC": "1", "UTIL": "40"}),
-           "shared-16": (SHR, {"BATCH": "16"})}
+           "shared-16": (SHR, {"BATCH": "16"}),
+           "pool-deal": (POOL, {"BALANCE": "deal"}), "pool-shared": (POOL, {"BALANCE": "shared"}),
+           "pool-kernel": (POOL, {"BALANCE": "kernel"})}
 threads = [int(x) for x in os.environ.get("T", "1,4,10").split(",")]
 works = [int(x) for x in os.environ.get("W", "0,50000").split(",")]
 conns = [int(x) for x in os.environ.get("C", "64").split(",")]
