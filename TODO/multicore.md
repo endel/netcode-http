@@ -181,6 +181,12 @@ It does not start the next group, even with time to spare.
   the tail: p99 2.7 ms against 7.4 on empty handlers, 6.3 against 10.4
   at 20k iterations, 13.8 against 16.4 at 100k. The real pool is 20 to
   25% behind the bare responders on an empty handler, as on the Mac.
+  Tokio's responder beside it (`results/pool-builder-x86-tokio.txt`):
+  57k req/s on an empty handler against the pool's 45k, 24k against 21k
+  at 20k iterations, level at 100k. That responder parses nothing, so
+  it is the pool's own cost per request this shows, not Axum's: the
+  comparison of servers is Topcoat's, not run there (no Rust toolchain
+  on the machine).
   - `handover: streams and datagrams carry on across it, and the client
     moves to the new server's CIDs` times out there about one run in
     four, on quic-zig's main (5e0d568) as on both branches: not this
