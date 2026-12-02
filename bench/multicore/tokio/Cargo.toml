@@ -1,0 +1,13 @@
+[package]
+name = "rttokio"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "=1.51.1", features = ["rt-multi-thread", "net", "io-util", "sync"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,308 @@
+# Every core: the plan
+
+Written 2026-12-02 from a session of measurements, for a session that
+implements. Nothing here is implemented beyond "Where the code is now". The
+prototypes and their results are in `bench/multicore/`; the numbers below
+are from this Mac (M1 Pro, 8P+2E, busy desktop) and the Colima VM (8 vCPUs),
+always with the load generator on the same machine. Single runs swing about
+10%; orderings held across rounds.
+
+The aim: `http.Server`'s `workers` serving HTTP/1.1 and HTTP/3 from every
+core, competitive with Axum on Topcoat's benchmark (which is run on macOS),
+with no workaround in the benchmark app.
+
+## Sessions
+
+One session does one group of steps, then stops and asks for a fresh one:
+
+1. Steps 1 and 2.
+2. Step 3.
+3. Step 4.
+4. Steps 5 and 6, and the full benchmark run.
+
+Before stopping, a session updates "Where the code is now" and adds a line
+to "Progress" saying what landed, what it measured and what it left open.
+It does not start the next group, even with time to spare.
+
+## Progress
+
+- 2026-12-02: plan written. No step started.
+- 2026-12-02, group 1 (steps 1 and 2). Landed: `event_loop.Pool` on top
+  of `http1.Pool`, merged to quic-zig main and pushed (5e0d568); http
+  pinned there and committed, `workers` with `tls`. Tests pass on
+  macOS and Linux, quic-zig's whole suite and http's. Measured, macOS,
+  HTTP/3 `/health`, 64 connections (`results/h3-real.txt`): one worker
+  90k req/s at 10.5 µs of CPU per request (a plain server: 88k, 10.8);
+  two 113k at 13.9; three 118k at 16.1, where the prototype's router and
+  three workers did 115k at 19.2; six 103k and ten 94k with p99 5.8 and
+  7.8 ms against 1.6 at two. oha is the limit past about 110k, as before.
+  Left open:
+  - http's commits are not pushed.
+  - Too many workers still costs throughput and tail (step 5).
+  - Nothing measured on Linux; there the tests can't tell the kernel's
+    steering by connection id from the servers passing datagrams on.
+  - `preferred_port` in a pool is untested.
+  - One full macOS run of quic-zig's suite failed before any change of
+    this session and not again in a dozen runs since; the test wasn't
+    identified.
+
+## Where the code is now
+
+quic-zig is pushed and http is pinned to it; http's own commits are local.
+
+- **quic-zig**, main at 5e0d568 (the `http1-pool` branch, merged; its
+  worktree `../quic-zig/.claude/worktrees/http1-pool` is still there):
+  - 0d5c4e4 `http1.Pool` (a server per thread; Linux binds a listener each
+    under SO_REUSEPORT, elsewhere one server accepts and deals fds
+    round-robin), `Server.share`, `ListenOptions.listen`.
+  - `event_loop.Pool` (`src/pool.zig`, the commit after it): a QUIC server per thread,
+    a QUIC-LB id each (the last byte of the server id), shared reset,
+    retry and ticket keys, an id range each. `Config.deal_new` offers
+    every new connection's datagrams; off Linux the pool deals them by a
+    hash of the peer's address and port, each server keeping its share.
+    Between loops, a byte ring per pair of servers, made on first use,
+    and one wake-up per burst (`Inbox`). The HTTP/1.1 listener is a
+    listener each on Linux, else dealt (`Config.http1_listen`). On Linux
+    the reuse_port group is also steered by connection id
+    (`quic_lb.steerReuseportGroup`). A drain stops no server until all
+    have drained.
+- **http**, this working tree: `Options.workers` (default 1, 0 is one per
+  core), over `http1.Pool`, or with `tls` over `event_loop.Pool`, a `Host`
+  per worker either way; tests, README, CHANGELOG, `TODO/server.md`.
+  Committed, pinned at quic-zig 5e0d568; passes on macOS and Linux.
+- **topcoat**, `../topcoat/benchmarks/apps/netcode-http` (untracked there):
+  uses `workers`; `app.toml` builds with a plain `zig build -Drelease`.
+- **bench/multicore/** here: the prototypes (see its files below), and
+  `h3-server`, the real `http.Server`.
+
+## What was measured
+
+### HTTP/1.1
+
+1. **Loop per core spreads light load too thin.** Topcoat `plaintext`, 64
+   connections: netcode-http does 138k req/s at 2 loops and 123k at 10;
+   Axum is flat near 131k from 3 workers up. At 1 and 2 threads we beat
+   Axum by 9-14%. The minimal responders show the same without our HTTP
+   code (`results/mac.txt`, `results/plaintext-by-threads.txt`).
+2. **Loop per core has long tails on macOS when the client shares the
+   cores.** 45 µs of work per request, 10 threads: p99 10 ms for libxev
+   loops, 3 ms for Tokio work-stealing, same throughput. Tokio with a
+   runtime per core has our tail, so it is the scheduler, not libxev.
+3. **No fixed loop count fixes both**, spinning before sleeping makes it
+   worse, and taking several ready connections per wake-up brings the tail
+   back.
+4. **A shared ready queue fixes the tail.** Every connection registered
+   once on one kqueue with `EV_DISPATCH` (epoll: `EPOLLONESHOT`), workers
+   blocking on it and taking one ready connection at a time. macOS wakes
+   the waiters in turn, so with all ten waiting, light load is thin again
+   (114k); parking the threads the last 10 ms of work did not need brings
+   it to 126k. 10 threads, macOS (`results/shared.txt`,
+   `results/elastic.txt`):
+
+   | design | light req/s | medium req/s | medium p99 | heavy req/s | heavy p99 |
+   |---|---|---|---|---|---|
+   | libxev, loop per core | 121,755 | 77,911 | 10.4 ms | 28,595 | 15.1 ms |
+   | Tokio work-stealing | 133,178 | 71,741 | 3.3 ms | 26,910 | 6.3 ms |
+   | shared queue, all waiting | 114,027 | 67,333 | 3.7 ms | 26,612 | 6.0 ms |
+   | shared queue, threads follow load | 126,135 | 79,068 | 2.8 ms | 28,521 | 5.3 ms |
+
+5. **On Linux the shared queue is level on throughput, better on tails at
+   8 threads, and costs 20-50% more CPU on light requests** (the re-arm
+   syscall): 3.15 cores against 2.51 for the same load
+   (`results/linux-shared.txt`). Loop per core with SO_REUSEPORT is
+   already ahead of Tokio there (431k against 279k light requests at 4
+   threads).
+
+### HTTP/3
+
+6. **One loop already beats quinn + h3.** `/health`, 64 connections,
+   macOS: 87k req/s at 10.7 µs of CPU per request, against quinn's best of
+   72k (2 threads); quinn gets slower with more threads
+   (`results/h3pool.txt`).
+7. **A router plus workers, built from today's hooks, reaches 111k** and
+   then the load generator is the limit (oha was on 3.8 cores). More
+   workers than needed raise p99 (1.3 ms at one, 6.6 ms at six): the same
+   thin-spreading as HTTP/1.1. The router's loop was at 55% of a core, so
+   routing every packet through one thread tops out near 200k req/s
+   (extrapolated).
+8. **macOS gives every UDP peer to the socket bound last.** Linux hashes
+   by 4-tuple. Checked with sockets closed and bound later (`udp2.py`).
+9. **A connected UDP socket takes its peer's packets on both systems, and
+   is not slower**: UDP echo on one loop, 64 peers, 155-200k round trips/s
+   with a connected socket per peer against 130-145k on one shared socket.
+   Between `bind` and `connect` such a socket is the last bound and
+   receives other peers' packets.
+
+## Decisions
+
+- **One pool, two schedulers.** The pool (threads, per-worker state,
+  drain) and dealing are common to HTTP/1.1 and HTTP/3. The shared ready
+  queue is HTTP/1.1 only: a QUIC connection has timers, streams and a
+  table entry on its owner, so it stays owned by one worker.
+- **Defaults by system.** HTTP/1.1: shared queue on macOS, loop per core
+  under SO_REUSEPORT on Linux, the other selectable. HTTP/3: owned
+  connections on both.
+- **The number of awake workers follows load**, for both protocols.
+- **Handler contract:** a handler may run on any worker thread; state it
+  keeps between requests is per worker or its own to lock. Both schedulers
+  satisfy that, and loop per core keeps it true trivially.
+- **Transport stays in quic-zig.** http only passes `workers` through.
+
+## The work, in order
+
+Each step lands with tests, on macOS and Linux
+(`-Dtarget=aarch64-linux-musl`, run in the VM: it is 3 GiB and shared, so
+build on the Mac).
+
+### 1. Land what exists (quic-zig, then http)
+
+- Done: the pool tests and the whole suite on Linux.
+- Done: `http1-pool` merged and pushed, http's pin moved, `--fork` gone
+  from the Topcoat app's `app.toml`.
+
+### 2. A QUIC worker pool (quic-zig `event_loop`, new file beside it)
+
+Done, as "Where the code is now" says. The prototype's stall was not
+reproduced: the variant that stalled isn't in `h3-pool`. The wake is
+batched another way, with an `idle` flag the giver reads after its push
+and the taker sets before a last look, and a three-thread test that sleeps
+the taker between bursts. A giver that decides from the ring's emptiness
+before it pushes loses the wake-up when the taker empties the ring in
+between, which is the likely cause.
+
+What `SteerWorker`/`SteerRouter` do in the tests, exported:
+`bench/multicore/h3-pool/src/main.zig` is the shape, minus its shortcuts.
+
+- A server per worker, a QUIC-LB server id each, shared reset key and
+  retry token key, an id range each (`id_base`).
+- New connections dealt **by peer address**, not in turn: two datagrams of
+  one handshake sent to different workers time the connection out.
+- A dealing hook for a server that is not draining. The prototype drains
+  the receiving server to get `new_while_draining`; the real one needs
+  "offer every new connection", and lets the receiving server keep some.
+- The inbox between loops: an SPSC ring and an `xev.Async`. Waking only
+  when the ring was empty stalled the workers in the prototype and the
+  cause was not found; waking per packet works. Find it or batch the wake
+  another way before relying on it. `http1.Server`'s `Inbox` has the same
+  shape and wakes on every push.
+- Linux: SO_REUSEPORT spreads peers, so dealing is only for migrated peers
+  (already there). macOS: everything arrives on the last-bound socket.
+- http: `workers` with `tls` stops returning `TlsWorkersUnsupported`;
+  HTTP/1.1 over TLS on the same port goes through the HTTP/1.1 pool.
+
+### 3. Connected sockets (quic-zig)
+
+Removes the router from the packet path on macOS, and the per-packet copy.
+
+- Once a worker owns a connection: a socket bound to the port with
+  SO_REUSEPORT, connected to the peer, on that worker's loop. Sends go
+  through it.
+- What it receives between `bind` and `connect` belongs to others: read
+  and forward it as a foreign datagram. On macOS it must not remain the
+  last-bound unconnected socket; the test showed a connected one no longer
+  takes other peers.
+- A peer that changes address arrives on the shared socket again:
+  steering by CID takes it to its owner, which reconnects the socket.
+- File descriptors: one per connection; say so where `max_connections` is
+  documented.
+- Not verified at all inside quic-zig: this step starts with a prototype.
+
+### 4. The shared ready queue for HTTP/1.1 (quic-zig `http1`)
+
+`bench/multicore/responder/src/shared.zig` is the mechanism, with none of
+a server's duties.
+
+- `conn.zig` and `websocket.zig` have no libxev in them; `socket.zig`,
+  `timers.zig` and `server.zig` hold all of it. The queue is a second
+  backend behind `socket.zig`'s interface, on kqueue and epoll directly:
+  libxev's loop is single-threaded and the fork rule (every change an
+  upstream PR) rules out teaching it this.
+- One ready connection per wake-up. Re-arm rides the next `kevent` call
+  on kqueue; on epoll it is a syscall.
+- Decide per-server state first: handlers, config, allocator, connection
+  list and counters are read per connection today. Shared and read-only
+  where they can be, per worker (looked up by the running thread) where
+  not.
+- Timeouts: none in the prototype. One sweeper over last-activity stamps
+  that shuts down expired sockets is the cheap way; they then surface as
+  EOF on a worker.
+- A write that would block: wait for writability on the same queue, any
+  worker continues it.
+- WebSockets: after the upgrade, hand the socket to a worker's own loop,
+  as `Server.adopt` does today.
+- Start with plain HTTP/1.1. TLS over TCP after, on the same queue.
+- Drain: stop accepting, let requests in flight finish, close idle ones.
+
+### 5. Awake workers follow load (quic-zig, both pools)
+
+- Prototype: every 10 ms, workers needed = 1 + busy time / (window × 60%);
+  grow at once, shrink by one after five windows below. Untuned: on Linux
+  at 4 threads one heavy run was worse with it (8.3 ms against 6.8).
+- Shared queue: park the surplus threads; nothing moves.
+- Owned connections (HTTP/3, and HTTP/1.1 loop per core): deal new
+  connections to the awake workers only. Moving existing ones
+  (`Session.handOver`, the WebSocket handover) is a later step, only if
+  the numbers ask for it.
+
+### 6. http
+
+http owns no transport here: it passes `workers` to quic-zig's pools and
+adapts its own per-loop state. That state is the part to get right:
+
+- A `Host` per worker (its sockets and `Pendings`), as `startPool` does
+  for HTTP/1.1 today, and the same for `http.quic.Host` under the QUIC
+  pool. With the shared queue a request runs on whichever worker took it,
+  so the host is found by the running thread, not kept on the connection.
+- `ctx.onLoop` and blocking scopes: "the loop" becomes the worker that
+  runs the request. Check what they assume.
+- `workers` documented with the handler contract; `tls` allowed.
+- WebSocket routes reaching sockets on other workers (`TODO/server.md`).
+- Remove the notes in `TODO/server.md` this replaces.
+
+## Benchmarks to run again, on the real implementation
+
+No `--fork`, no knobs in the app, defaults only.
+
+- **Topcoat:** `cd ../topcoat && PATH=$PWD/.bench-tools/bin:$PATH
+  RUSTUP_TOOLCHAIN=1.99.0 ./target/release/bench-web run --only
+  axum-maud,topcoat,netcode-http`, then `bench-web verify --only
+  netcode-http`. Last run (loop per core, 10 loops): ahead on `listing`
+  and `orders`, 8-16% behind on the light scenarios, p99 31 ms on `orders`
+  against 10-13 and 5.8 ms on `listing` against 2.5. Expect the light
+  scenarios level with Axum and those two tails under Axum's.
+- **Minimal responders:** `bench/multicore/run.py` (libxev loops, Tokio
+  work-stealing and per-core, the shared-queue prototype), macOS and the
+  VM. The real pool should match the prototype's rows.
+- **HTTP/3:** `bench/multicore/h3.py` with `OHA_H3` naming an oha built
+  with `--features http3`. oha is the limit above about 110k req/s here;
+  a second machine or a lighter client is needed to see a ceiling.
+- **Per-thread CPU and "Cores busy"** in each, to see the awake count
+  track the load.
+
+## Not known yet
+
+- Connected sockets inside quic-zig (step 3 starts by finding out).
+- HTTP/3 on Linux: the tests pass there; nothing was measured.
+- Server ceilings for HTTP/3: every multi-worker number was client-bound.
+- quinn at anything but its defaults.
+- Whether the shared queue should be Linux's default for apps with heavy
+  handlers; measured only in a saturated VM.
+- Windows: dealing accepted sockets is untested, the shared queue has no
+  IOCP design.
+
+## bench/multicore
+
+- `responder/`: `main.zig` libxev loop per thread with an acceptor
+  dealing; `shared.zig` the shared queue (`BATCH`, `BATON`, `ELASTIC`,
+  `UTIL`); `udpecho.zig` shared against connected UDP sockets.
+- `tokio/`: the same responder, `MODE=mt` or `ct`.
+- `h3-quinn/`: `/health` on quinn + h3.
+- `h3-pool/`: the router-and-workers HTTP/3 prototype; builds against
+  this repo by path.
+- `h3-server/`: `/health` on `http.Server` with `workers` and `tls`,
+  `http` in `h3.py`. Build both with `-Drelease`: without it they are
+  debug builds, five times slower.
+- `run.py`, `apps.py` (the two Topcoat apps by thread count), `h3.py`,
+  `udp.py`, `udp2.py`; `results/` holds the tables quoted here.
+- Per request work in the responders: `WORK=0` light, `20000` about 45 µs,
+  `100000` about 220 µs.
