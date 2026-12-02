@@ -45,6 +45,8 @@ pub const Host = struct {
         /// Where `release` returns it.
         pool: ?*Pendings,
         next: ?*Pending = null,
+        /// What its arena holds of its pool's `large` while kept there.
+        kept: usize = 0,
         /// Null once the client is gone, while a blocking handler still holds it.
         ex: ?*Exchange,
         call: context.Call,
@@ -474,8 +476,18 @@ pub const Pendings = struct {
     /// At most this many kept; past it, a request's state is freed.
     max: u32 = 256,
 
-    /// What each keeps of its arena: past it, a large request's memory is freed.
+    /// Bytes its requests keep past `kept_bytes` each.
+    large: usize = 0,
+
+    /// What each keeps of its arena whatever the others do.
     const kept_bytes = 8 * 1024 - 64; // with the arena's header, inside smp_allocator's 8 KiB class
+    /// What one may keep when its request needed more, a page of HTML
+    /// say: past smp_allocator's classes every allocation is a mapping
+    /// asked of the system and given back, a request at a time.
+    const large_bytes = 512 * 1024;
+    /// And all of a pool's together, so a burst of large requests
+    /// doesn't stay in memory for good.
+    const large_budget = 8 * 1024 * 1024;
 
     /// Once its server has stopped, every request released.
     pub fn deinit(self: *Pendings) void {
@@ -492,15 +504,33 @@ pub const Pendings = struct {
         const p = self.free orelse return null;
         self.free = p.next;
         self.len -= 1;
+        self.large -= p.kept;
+        p.kept = 0;
         return p;
+    }
+
+    /// `bytes` of the budget, or 0 when they're small or it has no room.
+    fn reserve(self: *Pendings, bytes: usize) usize {
+        if (bytes <= kept_bytes) return 0;
+        self.take();
+        defer self.lock.store(false, .release);
+        if (self.large + bytes > large_budget) return 0;
+        self.large += bytes;
+        return bytes;
     }
 
     /// False when it's full: the caller frees `p`.
     fn keep(self: *Pendings, p: *Host.Pending) bool {
-        _ = p.arena.reset(.{ .retain_with_limit = kept_bytes });
+        const large = self.reserve(@min(p.arena.queryCapacity(), large_bytes));
+        // As one block: the next request's buffer grows in place.
+        _ = p.arena.reset(.{ .retain_with_limit = if (large != 0) large else kept_bytes });
         self.take();
         defer self.lock.store(false, .release);
-        if (self.len == self.max) return false;
+        if (self.len == self.max) {
+            self.large -= large;
+            return false;
+        }
+        p.kept = large;
         p.next = self.free;
         self.free = p;
         self.len += 1;
