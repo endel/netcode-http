@@ -192,6 +192,21 @@ It does not start the next group, even with time to spare.
     four, on quic-zig's main (5e0d568) as on both branches: not this
     work's, and not looked into. The build has no AES there (TLS on
     ChaCha20 in software), which may be all it is.
+- 2026-12-02, Topcoat's benchmark on the builder
+  (`results/topcoat-builder-x86/`): Axum + Maud against the netcode-http
+  app on http's `every-core`, both built there, two workers each, oha on
+  the same two hardware threads, the machine otherwise idle, one 10 s
+  run a scenario; `verify` passes (47 checks). On Linux the app's
+  default is a listener each, so this is not the shared queue.
+  Requests per second, netcode-http over Axum: `api-list` 1.83,
+  `api-detail` 1.61, `api-cart` 1.19, `orders` 1.15, `plaintext` 1.09,
+  `detail` 0.94, `home` 0.92, `listing` 0.87, `about` 0.63 (18.5k
+  against 29.4k). Requests per CPU-second, median over scenarios: 8.8k
+  against 5.5k. p99 is higher than Axum's in six of nine (`about` 12.8
+  ms against 4.9, `api-detail` 9.8 against 5.0), lower in `api-cart`
+  and `api-list`. Peak memory 102 MiB against 58, on `orders`; idle
+  14 against 55. Left open: `about`, behind Axum on the Mac too, and
+  the HTML pages' tails; neither is about cores.
 
 ## Where the code is now
 
