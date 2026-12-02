@@ -207,6 +207,33 @@ It does not start the next group, even with time to spare.
   and `api-list`. Peak memory 102 MiB against 58, on `orders`; idle
   14 against 55. Left open: `about`, behind Axum on the Mac too, and
   the HTML pages' tails; neither is about cores.
+- 2026-12-02, why `about` was behind, and the tails (builder again).
+  - Every HTML page cost an mmap and a munmap: the app's pages start
+    with a 32 KiB buffer from `ctx.arena`, a kept request's arena was
+    cut back to 8 KiB, and past smp_allocator's classes an allocation is
+    a mapping of its own (`strace -c`: one of each a request on
+    `/about`, none on `/health`). Fixed in http, 9f9aa72 on
+    `every-core`: `Pendings` keeps what a request used, up to 512 KiB
+    each and 8 MiB a pool. The app is unchanged.
+  - Topcoat again with it (`results/topcoat-builder-x86-fixed/`),
+    netcode-http over Axum in requests per second: `orders` 2.32,
+    `home` 1.98, `api-list` 1.89, `detail` 1.86, `listing` 1.71,
+    `api-detail` 1.44, `about` 1.38, `api-cart` 1.21, `plaintext` 1.07.
+    Ahead in all nine; before the fix, in five. `orders` peaks at 145
+    MiB now against 102, and Axum's 58.
+  - The p99 that is left is the scheduler's. With a listener each, p99
+    is above Axum's on `about` (8.9 ms against 4.2) and `api-detail`
+    (9.5 against 4.4). The same app with `.scheduler = .shared` patched
+    in (`results/topcoat-builder-x86-shared/`; the patch was for the run
+    only): p99 under Axum's in all nine (`about` 3.2, `api-detail` 3.0,
+    `plaintext` 2.1 against 3.0, `orders` 41 against 88), requests per
+    second within 7% of the listener each either way. Three rounds of
+    oha on `/about` alone agree: 2.5 ms against 8.9.
+  - So on this machine the queue is the better default on Linux too.
+    It is one core's two threads with the client on them; the 8-vCPU VM
+    had the queue 15 to 20% behind on empty handlers. Which of the two
+    a real multi-core Linux machine looks like is the open question
+    before `Balance.preferred` changes there.
 
 ## Where the code is now
 
@@ -230,7 +257,8 @@ branch of the same name, which needs it; http's own commits are local.
   `loops`, `shared`) for plain HTTP/1.1 under `workers`; a queue worker's
   handlers take no WebSocket, and a router with WebSocket routes gets one
   loop beside the queue for them; `Pendings` is locked, a request's state
-  going back to the worker it came from. Builds with
+  going back to the worker it came from. At 9f9aa72 it also keeps a
+  request's arena as large as the request needed, within a budget. Builds with
   `--fork=../quic-zig/.claude/worktrees/every-core` only; main is
   unchanged and builds against its pin.
 - **quic-zig**, branch `shared-queue` at ed2fa01, worktree
