@@ -60,7 +60,6 @@ pub const Server = struct {
         sockets: Sockets = .{},
         pendings: Pendings = .{},
         app: App = undefined,
-        requests: Requests = undefined,
     };
 
     pub const Options = struct {
@@ -90,8 +89,8 @@ pub const Server = struct {
         pub const Tls = struct { cert_path: []const u8, key_path: []const u8 };
 
         pub const Scheduler = enum {
-            /// What quic-zig prefers here: `shared` on macOS, `loops` on
-            /// Linux.
+            /// What quic-zig prefers on this system
+            /// (`http1.Pool.Balance.preferred`).
             auto,
             /// A connection stays with the thread that took it, each on
             /// an event loop of its own.
@@ -192,7 +191,6 @@ pub const Server = struct {
             w.host.sockets = &w.sockets;
             w.host.pendings = &w.pendings;
             w.app = .{ .host = &w.host };
-            w.requests = .{ .host = &w.host };
         }
         self.mode = .{ .pool = .{ .pool = pool, .workers = workers } };
         switch (pool) {
@@ -201,7 +199,8 @@ pub const Server = struct {
                 defer gpa.free(handlers);
                 // A shared queue's workers come first, and take no upgrade.
                 for (workers, handlers, 0..) |*w, *h, i| {
-                    h.* = if (i < p.queued()) http1.handlersFor(Requests, &w.requests) else http1.handlersFor(Host, &w.host);
+                    h.* = http1.handlersFor(Host, &w.host);
+                    if (i < p.queued()) h.upgrade = null;
                 }
                 try p.start(handlers);
             },
@@ -311,27 +310,6 @@ pub const Server = struct {
         _ = r catch {};
         self_opt.?.check(loop);
         return .disarm;
-    }
-};
-
-/// A `Host`'s requests without its WebSockets, for threads that serve none.
-const Requests = struct {
-    host: *Host,
-
-    pub fn onHttpHead(self: *Requests, ex: *event_loop.Exchange) void {
-        self.host.onHttpHead(ex);
-    }
-    pub fn onHttpBody(self: *Requests, ex: *event_loop.Exchange, data: []const u8) void {
-        self.host.onHttpBody(ex, data);
-    }
-    pub fn onHttpEnd(self: *Requests, ex: *event_loop.Exchange) void {
-        self.host.onHttpEnd(ex);
-    }
-    pub fn onHttpGone(self: *Requests, ex: *event_loop.Exchange) void {
-        self.host.onHttpGone(ex);
-    }
-    pub fn onHttpWritable(self: *Requests, ex: *event_loop.Exchange) void {
-        self.host.onHttpWritable(ex);
     }
 };
 

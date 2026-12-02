@@ -509,31 +509,27 @@ pub const Pendings = struct {
         return p;
     }
 
-    /// `bytes` of the budget, or 0 when they're small or it has no room.
-    fn reserve(self: *Pendings, bytes: usize) usize {
-        if (bytes <= kept_bytes) return 0;
+    /// A place in the pool, or null when it's full; and `bytes` of the
+    /// budget, or 0 when they're small or it has no room.
+    fn claim(self: *Pendings, bytes: usize) ?usize {
         self.take();
         defer self.lock.store(false, .release);
-        if (self.large + bytes > large_budget) return 0;
+        if (self.len == self.max) return null;
+        self.len += 1;
+        if (bytes <= kept_bytes or self.large + bytes > large_budget) return 0;
         self.large += bytes;
         return bytes;
     }
 
     /// False when it's full: the caller frees `p`.
     fn keep(self: *Pendings, p: *Host.Pending) bool {
-        const large = self.reserve(@min(p.arena.queryCapacity(), large_bytes));
+        p.kept = self.claim(@min(p.arena.queryCapacity(), large_bytes)) orelse return false;
         // As one block: the next request's buffer grows in place.
-        _ = p.arena.reset(.{ .retain_with_limit = if (large != 0) large else kept_bytes });
+        _ = p.arena.reset(.{ .retain_with_limit = @max(p.kept, kept_bytes) });
         self.take();
         defer self.lock.store(false, .release);
-        if (self.len == self.max) {
-            self.large -= large;
-            return false;
-        }
-        p.kept = large;
         p.next = self.free;
         self.free = p;
-        self.len += 1;
         return true;
     }
 };
