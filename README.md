@@ -285,6 +285,7 @@ try admin.get("/stats", app, stats);
   WebSocket upgrade is 403. Requests no browser sent pass. `.origins`
   lists other origins to take, `.same_site` sibling subdomains. After
   `Cors` in the list.
+- `http.Signer`: [signed links](#signed-links), below.
 - `http.access_log`: a line per answer, the client's address first, then
   what it asked, the status, the time it took and its id. `access_log_json`
   writes the same as a JSON object per line.
@@ -297,6 +298,30 @@ log use. Anyone else's `X-Forwarded-For` is ignored.
 
 A scope's `limit(n)` takes bodies up to `n` whatever its routes' `Spec`
 says, for a limit known at run time.
+
+### Signed links
+
+A route that acts for someone without asking who they are, a download or
+an invite, takes only the links the server wrote:
+
+```zig
+const signer: http.Signer = .{ .keys = &.{opts.secret} };
+const files = try router.scope("/files").with(&.{signer.middleware()});
+try files.bind(Api.download, &app, download);
+
+// "/files/7?expires=…&signature=…", good for half an hour.
+const link = try signer.target(ctx.arena, Api.download, .{ .params = .{ .id = 7 } }, .{ .prefix = "/files", .expires_in = 1800 });
+```
+
+- `signer.sign(arena, "/files/7?as=a.pdf", .{})` signs a target written
+  by hand. Any other, or one past its `expires`, is 403. A WebSocket
+  route's upgrade goes through the scope too: a signed target is its ticket.
+- The signature (HMAC-SHA256) covers the path and query byte for byte,
+  not the host: a link holds on every host sharing the key, and a proxy
+  that rewrites paths or queries breaks it. `expires` and `signature` are
+  the signer's names.
+- The first of `keys` signs and any verifies: put a new key first, drop
+  the old one once its links have expired.
 
 ## In production
 

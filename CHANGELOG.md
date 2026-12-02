@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `http.Signer`: links signed with a key, optionally expiring, and the
+  middleware that answers 403 to any other.
 - `http.SameOrigin`: cross-site requests that change something are 403,
   from `Sec-Fetch-Site` or `Origin`. CSRF protection without a token.
 - `http.RateLimit` answers carry `X-RateLimit-Limit` and

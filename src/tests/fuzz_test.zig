@@ -205,6 +205,24 @@ const Api = struct {
     }
 };
 
+test "fuzz: only a target as signed verifies" {
+    const signer: http.Signer = .{ .keys = &.{"fuzz-key"} };
+    try feed(&.{
+        "/files/7?signature=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "/files/7?as=a.pdf&expires=99&signature=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "/invite?signature=",
+        "?&signature=",
+    }, struct {
+        fn check(input: []const u8) !void {
+            const s: http.Signer = .{ .keys = &.{"fuzz-key"} };
+            try std.testing.expect(!s.verify(input, 0));
+        }
+    }.check);
+    var buf: [max_input + 128]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    try std.testing.expect(signer.verify(try signer.sign(fba.allocator(), "/files/7?as=a.pdf", .{}), 0));
+}
+
 fn apiRouter(gpa: std.mem.Allocator) !http.Router {
     var router: http.Router = .init(gpa);
     errdefer router.deinit();

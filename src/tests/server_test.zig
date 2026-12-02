@@ -206,6 +206,42 @@ test "Middleware.init: a type's hooks, handed their value" {
     try expectEqual(1, stamp.seen);
 }
 
+const FileApi = struct {
+    pub const download = http.endpoint.get("/:id", .{
+        .params = struct { id: u32 },
+        .query = struct { as: []const u8 = "file" },
+        .result = []const u8,
+    });
+};
+
+fn download(ctx: *http.ContextOf(FileApi.download)) !FileApi.download.result {
+    return std.fmt.allocPrint(ctx.arena, "{d} as {s}", .{ ctx.params.id, ctx.query.as });
+}
+
+test "a signed route takes the links its signer wrote, their query the handler's as ever" {
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    const signer: http.Signer = .{ .keys = &.{"0123456789abcdef0123456789abcdef"} };
+    try (try router.scope("/files").with(&.{signer.middleware()})).bind(FileApi.download, {}, download);
+    var c: http.testing.Client = .init(gpa, &router);
+    defer c.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    const link = try signer.target(arena.allocator(), FileApi.download, .{ .params = .{ .id = 7 }, .query = .{ .as = "a b.pdf" } }, .{ .prefix = "/files", .expires_in = 60 });
+    const got = try c.get(link);
+    try expectEqual(200, got.status.?);
+    try expectEqualStrings("\"7 as a b.pdf\"", got.body);
+
+    try expectEqual(403, (try c.get("/files/7")).status.?);
+    try expectEqual(403, (try c.get("/files/7?as=x&signature=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")).status.?);
+    const other = try std.mem.replaceOwned(u8, arena.allocator(), link, "/files/7", "/files/8");
+    try expectEqual(403, (try c.get(other)).status.?);
+    // Signed for the past: its hour is up.
+    const stale = try signer.sign(arena.allocator(), "/files/7?expires=1000", .{});
+    try expectEqual(403, (try c.get(stale)).status.?);
+}
+
 fn fromPage(c: *http.testing.Client, method: http.Method, headers: []const http.Header) !u16 {
     return (try c.request(method, "/hello", .{ .headers = headers })).status.?;
 }

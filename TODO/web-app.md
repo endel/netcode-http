@@ -17,7 +17,8 @@ Only needed if http aims at web apps, not just APIs.
   redirect (`api.md`).
 - **Virtual hosts:** routes by `Host`, subdomains as params.
 - **URL building:** a route's path from its name and params.
-  `endpoint.writeTarget` already does it for contracts.
+  `endpoint.writeTarget` already does it for contracts. **In:** `http.Signer` signs
+  one. Left: the host and scheme, for a whole URL (below).
 - **Behind a proxy:** `X-Forwarded-Proto` and `-Host` from a trusted one,
   and a list of hosts the app answers to; `Request.host()` is what the
   client or anyone before it said.

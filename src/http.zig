@@ -72,6 +72,9 @@ pub const Cors = middleware.Cors;
 pub const RateLimit = middleware.RateLimit;
 /// Another site's pages kept from acting as a visitor (CSRF), with no token.
 pub const SameOrigin = middleware.SameOrigin;
+const signed = @import("signed.zig");
+/// Targets signed with a key, and the middleware that takes no others.
+pub const Signer = signed.Signer;
 /// An id per request, a proxy's kept, echoed on the answer.
 pub const RequestId = observe.RequestId;
 /// Requests and their latencies per route, for Prometheus.
@@ -99,5 +102,6 @@ test {
     _ = @import("tests/fuzz_test.zig");
     _ = middleware;
     _ = observe;
+    _ = signed;
     _ = @import("tests/observe_test.zig");
 }
