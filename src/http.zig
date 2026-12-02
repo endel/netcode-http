@@ -86,5 +86,6 @@ test {
     _ = @import("tests/server_test.zig");
     _ = @import("tests/blocking_test.zig");
     _ = @import("tests/files_test.zig");
+    _ = @import("tests/fuzz_test.zig");
     _ = middleware;
 }
