@@ -174,7 +174,13 @@ It does not start the next group, even with time to spare.
   The queue's tests pass 100 times over, http's 85 five times, quic-zig's
   other suites twice. That settles the open item of group 3: the queue
   had only run on arm64. Two hardware threads can't say anything of
-  spreading over cores, so no benchmark was run there.
+  spreading over cores; the responders were run all the same, at one
+  and two workers with oha beside them (`results/pool-builder-x86.txt`,
+  the machine otherwise idle). Throughput is the same for the queue and
+  a listener each within 2% in every row. At two workers the queue has
+  the tail: p99 2.7 ms against 7.4 on empty handlers, 6.3 against 10.4
+  at 20k iterations, 13.8 against 16.4 at 100k. The real pool is 20 to
+  25% behind the bare responders on an empty handler, as on the Mac.
   - `handover: streams and datagrams carry on across it, and the client
     moves to the new server's CIDs` times out there about one run in
     four, on quic-zig's main (5e0d568) as on both branches: not this
