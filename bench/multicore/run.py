@@ -12,7 +12,8 @@ SERVERS = {"libxev": (XEV, {}), "tokio-mt": (TOK, {"MODE": "mt"}), "tokio-ct": (
            "elastic40": (SHR, {"BATCH": "1", "ELASTIC": "1", "UTIL": "40"}),
            "shared-16": (SHR, {"BATCH": "16"}),
            "pool-deal": (POOL, {"BALANCE": "deal"}), "pool-shared": (POOL, {"BALANCE": "shared"}),
-           "pool-kernel": (POOL, {"BALANCE": "kernel"})}
+           "pool-kernel": (POOL, {"BALANCE": "kernel"}),
+           "pool-auto": (POOL, {}), "pool-shared-all": (POOL, {"BALANCE": "shared", "FOLLOW": "0"})}
 threads = [int(x) for x in os.environ.get("T", "1,4,10").split(",")]
 works = [int(x) for x in os.environ.get("W", "0,50000").split(",")]
 conns = [int(x) for x in os.environ.get("C", "64").split(",")]

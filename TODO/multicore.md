@@ -118,13 +118,82 @@ It does not start the next group, even with time to spare.
     never run: the VM is arm64.
   - No IOCP. Awake workers following load is step 5.
   - The abort seen once in a full Linux run didn't come back in 16 more.
+- 2026-12-02, group 4 (steps 5 and 6, and the benchmark run), in the
+  same session as group 3 at the owner's word. Landed, all unpushed:
+  parking in the shared queue and `Balance.preferred` on quic-zig's
+  `every-core` (which also joins steps 3 and 4), and `scheduler` on
+  http's `every-core`. Tests pass on macOS and Linux: quic-zig's suite,
+  the queue's tests 60 and 100 times over, http's suite against the
+  branch. **The benchmark run settled nothing**: the Mac was at a load
+  average of 17 to 29 from its desktop throughout (a terminal and a
+  browser near a core each, screen recording), and Axum's own `plaintext`
+  came out at 75k and 102k req/s in two runs against 140k the night
+  before. What was run:
+  - Topcoat, twice, the app built with `--fork` and otherwise as it is
+    (`../topcoat/benchmarks/results/20261202-185050-standard` and
+    `-190319-`). netcode-http passes `verify` (47 checks). Ahead of Axum
+    in most scenarios of both runs and behind in others, with no scenario
+    the same way round twice by a margin the noise doesn't cover.
+  - Minimal responders (`results/pool-follow-macos.txt`,
+    `pool-follow-linux.txt`), servers interleaved within a round. macOS,
+    10 threads: the queue's p99 is 6.3 ms at 20k iterations and 14.9 at
+    100k where dealing has 20.5 and 44.1, parked or not. Parking shows
+    no gain there: an empty handler did 79k req/s with it and 89k
+    without, at the same CPU per request; a quieter run earlier in the
+    day had 91k for both at 2.19 cores against 2.55
+    (`pool-follow-macos-earlier.txt`). Linux VM: a listener each is still
+    ahead on empty handlers (306k against 247k at 8 threads) and at 100k
+    iterations; the queue has the better tail at 8 threads and 20k (5.1
+    ms against 9.9).
+
+  Left open:
+  - The benchmark run itself, on a quiet machine: Topcoat, the
+    responders, HTTP/3, per-thread CPU. Nothing here says yet whether
+    the light scenarios are level with Axum or whether parking earns its
+    keep; `FOLLOW=0` on `h1-pool` is the comparison.
+  - Step 5 for owned connections is not done. Dealing new connections
+    to the awake workers only puts a burst of connections that arrives
+    before its load (a benchmark's, a browser's) on one worker and
+    leaves it there, since nothing moves a connection afterwards: it
+    needs the handover the plan put off, or it is worse than dealing in
+    turn. So too many workers still costs HTTP/3 throughput and tail.
+  - `event_loop.Pool` still can't use the queue: with `tls`, HTTP/1.1
+    stays a server per thread, and `scheduler` says so.
+  - A parked-to-be worker stays on the queue until an event reaches it:
+    one last request each on macOS, and on Linux, where epoll wakes the
+    last waiter first, it may never leave, which costs nothing there.
+  - Under `shared`, every WebSocket of an `http.Server` is on one
+    thread. One loop was chosen so a route reaches every socket; more
+    would need routes that reach across threads (`TODO/server.md`).
+  - `Pendings` takes a lock per request now, with `loops` too.
+  - Merge, push and http's pin: for the owner to say. http's
+    `every-core` can't merge to main before the pin moves.
 
 ## Where the code is now
 
-quic-zig main is pushed and http is pinned to it; steps 3 and 4 are one
-unpushed commit each, on two quic-zig branches both cut from main; http's
-own commits are local.
+quic-zig main is pushed and http's main is pinned to it. Steps 3 to 5
+are on quic-zig's branch `every-core`, unpushed, and step 6 on http's
+branch of the same name, which needs it; http's own commits are local.
 
+- **quic-zig**, branch `every-core` at 8c561cc, worktree
+  `../quic-zig/.claude/worktrees/every-core`: `shared-queue` with
+  `connected-sockets` merged in, and on top of them:
+  - The shared queue parks the workers the load doesn't need
+    (`Options.follow_load`, `Pool.awake`): every 10 ms, as many stay as
+    would be 60% busy with the last window's work, and one more; more at
+    once, fewer one at a time after five windows. One parked worker has
+    the watch for when the awake are held by handlers, and dozes when a
+    window had no work.
+  - `Balance.preferred`: the queue on macOS, `auto` on Linux.
+  - A WebSocket upgrade goes to the pool's loops whatever the worker's
+    handlers take.
+- **http**, branch `every-core` at 1a53664: `Options.scheduler` (`auto`,
+  `loops`, `shared`) for plain HTTP/1.1 under `workers`; a queue worker's
+  handlers take no WebSocket, and a router with WebSocket routes gets one
+  loop beside the queue for them; `Pendings` is locked, a request's state
+  going back to the worker it came from. Builds with
+  `--fork=../quic-zig/.claude/worktrees/every-core` only; main is
+  unchanged and builds against its pin.
 - **quic-zig**, branch `shared-queue` at ed2fa01, worktree
   `../quic-zig/.claude/worktrees/shared-queue`, cut from main:
   - `http1.Pool` with `balance = .shared` (`src/http1/shared.zig`,
@@ -362,6 +431,9 @@ a server's duties.
 
 ### 5. Awake workers follow load (quic-zig, both pools)
 
+Done for the shared queue; not for owned connections, and "Progress"
+says why.
+
 - Prototype: every 10 ms, workers needed = 1 + busy time / (window × 60%);
   grow at once, shrink by one after five windows below. Untuned: on Linux
   at 4 threads one heavy run was worse with it (8.3 ms against 6.8).
@@ -372,6 +444,9 @@ a server's duties.
   the numbers ask for it.
 
 ### 6. http
+
+Done on http's `every-core` for plain HTTP/1.1; see "Progress" for what
+`tls` still lacks.
 
 http owns no transport here: it passes `workers` to quic-zig's pools and
 adapts its own per-loop state. That state is the part to get right:
@@ -430,8 +505,9 @@ No `--fork`, no knobs in the app, defaults only.
   this repo by path.
 - `h1-pool/`: the responders' request on quic-zig's `http1.Pool`,
   `BALANCE` one of its (`pool-deal`, `pool-kernel`, `pool-shared` in
-  `run.py`). Build with `-Drelease --fork=<the shared-queue worktree>`
-  until http's pin has it.
+  `run.py`; `pool-shared-all` is `FOLLOW=0`, no worker parked). Build
+  with `-Drelease --fork=<the every-core worktree>` until http's pin
+  has it.
 - `h3-server/`: `/health` on `http.Server` with `workers` and `tls`,
   `http` in `h3.py` (`BIN=label=path` adds other builds of it, `Q` fixes
   the request rate). Build both with `-Drelease`: without it they are
