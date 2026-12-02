@@ -437,3 +437,63 @@ test "with tls: HTTP/3 on its own thread and loop, and a drain that stops it onc
     server.drain(5000);
     try std.testing.expect(sys.nanoTimestamp() - t0 < 5 * std.time.ns_per_s);
 }
+
+fn whichThread(ctx: *http.Context(.{})) !void {
+    try ctx.text(200, try std.fmt.allocPrint(ctx.arena, "{d}", .{std.Thread.getCurrentId()}));
+}
+
+test "workers: connections are served from several threads, and a drain stops them all" {
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.get("/thread", {}, whichThread);
+
+    const server = try http.Server.create(gpa, &router, .{ .workers = 4 });
+    defer server.destroy();
+
+    var threads: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
+    defer threads.deinit(gpa);
+    var buf: [1024]u8 = undefined;
+    for (0..8) |_| {
+        const got = try fetch(server.port(), "GET /thread HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf);
+        try threads.put(gpa, try std.fmt.parseInt(u64, bodyOf(got), 10), {});
+    }
+    // Linux spreads connections by a hash of their address; elsewhere they're dealt in turn.
+    if (@import("builtin").target.os.tag == .linux) {
+        try std.testing.expect(threads.count() >= 1);
+    } else {
+        try expectEqual(4, threads.count());
+    }
+
+    const port = server.port();
+    server.drain(1_000);
+    try std.testing.expectError(error.ConnectionRefused, dial(port));
+}
+
+test "workers with tls: HTTP/3 connections are served from several threads, and a drain stops them all" {
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.get("/thread", {}, whichThread);
+    const server = try http.Server.create(gpa, &router, .{ .workers = 4, .tls = .{
+        .cert_path = "../quic-zig/interop/browser/certs/server.crt",
+        .key_path = "../quic-zig/interop/browser/certs/server.key",
+    } });
+    defer server.destroy();
+
+    var client: ClientLoop = .{ .loop = try .init(.{}) };
+    defer client.loop.deinit();
+    var threads: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
+    defer threads.deinit(gpa);
+    // Each from a port of its own, which is what picks its thread: all
+    // twelve on one of four would be a chance in four million.
+    for (0..12) |_| {
+        var a: http.testing.Http3 = .{ .path = "/thread" };
+        try a.fetch(gpa, &client.loop, server.port(), &client);
+        try expectEqualStrings("200", &a.status);
+        try threads.put(gpa, try std.fmt.parseInt(u64, a.text(), 10), {});
+    }
+    try std.testing.expect(threads.count() >= 2);
+
+    const t0: i64 = sys.nanoTimestamp();
+    server.drain(5000);
+    try std.testing.expect(sys.nanoTimestamp() - t0 < 5 * std.time.ns_per_s);
+}

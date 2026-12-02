@@ -7,13 +7,15 @@ own, HTTP/1.1 over TLS and HTTP/3 on one port, WebSockets included; and
 for either mode `drain(grace_ms)`, which stops once the open connections
 are done. Left over:
 
-- Every core. Several servers under `reuse_port` need QUIC's connection
-  IDs routed to the server that owns each, and a shared `retry_token_key`
-  and reset key. quic-zig has `quic_lb`, `foreign_datagram` and
-  `injectDatagram`, and a test where a migrated peer landing on the wrong
-  worker is steered to its owner; its `SteerRouter`/`SteerWorker` exist
-  only in that test. Exported as a worker pool, `http.Server` takes a
-  `workers` count.
+- Every core: `workers` is quic-zig's `http1.Pool`, or with `tls` its
+  `event_loop.Pool`. What's left is in `multicore.md`.
+- With `workers`, a WebSocket route reaches only its own thread's sockets:
+  nothing sends to one on another loop.
+- With `workers` on a machine its clients share (a benchmark's load
+  generator), a loop that waits for a core holds up every connection it
+  has: p99 rises with the loop count where a work-stealing runtime's
+  doesn't (Harbor Market's listing on an M1 Pro, 64 connections: 3 ms at
+  4 loops, 12 ms at 10, at the same requests per second).
 - Certificates reloaded without a restart.
 - `drain` carries itself to the loop with an `xev.Async` of the server's
   own and checks with a timer: quic-zig's `requestDrain` runs no pass,

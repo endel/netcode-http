@@ -87,7 +87,8 @@ nothing here should stand in for them meanwhile:
   (`blocking.md`, phase 2).
 - Slow clients: an HTTP/3 HEADERS frame trickled in, an answer read
   slowly but steadily (`server.md`, Timeouts).
-- Every core: the steer router as a worker pool (`server.md`).
+- Every core: what's left of `multicore.md` (connected sockets, a shared
+  ready queue for HTTP/1.1, awake workers following load).
 - Certificates reloaded without a restart.
 - A drain with a grace of its own (`server.md`).
 - Pausing a request's body (`streaming.md`).

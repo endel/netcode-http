@@ -491,6 +491,15 @@ defer api.destroy();
 api.drain(10_000); // on the way out: no new connections, and stop once those open are done
 ```
 
+`workers` serves from several threads, each with an event loop and the
+connections it was given, HTTP/3 ones too with `tls`; 0 is one per core.
+Handlers then run on all of them at once, so what they share must be safe
+for that, and a WebSocket route reaches only its own thread's sockets.
+
+```zig
+const site = try http.Server.create(gpa, &router, .{ .port = 8080, .workers = 0 });
+```
+
 ## On quic-zig
 
 The handler of a quic-zig server passes its request callbacks on to a

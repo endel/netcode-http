@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `http.Server` takes `workers`: served from several threads, each with an
+  event loop and its share of the connections, HTTP/3 ones with `tls`; 0 is
+  one per core. Handlers then run on all of them at once.
 - `http.Signer`: links signed with a key, optionally expiring, and the
   middleware that answers 403 to any other.
 - `http.SameOrigin`: cross-site requests that change something are 403,
