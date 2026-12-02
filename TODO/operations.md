@@ -1,16 +1,26 @@
 # Running it in production
 
-- **Request IDs:** take `X-Request-Id` from a trusted proxy or make one,
-  echo it back, and log it. `trusted_proxies` already says whose headers
-  to believe.
-- **Logs:** `access_log` writes a fixed line. Wanted: JSON lines,
-  configurable fields, the request ID, the handler's time.
-- **Metrics:** requests, statuses and latency per route, Prometheus-style,
-  and Threaded's busy count for blocking scopes.
+- **Request IDs.** **In:** `http.RequestId` keeps a trusted proxy's
+  `X-Request-Id` or makes one, echoes it, leaves it for the handler and
+  the log.
+- **Logs.** **In:** `access_log` has the time taken and the id;
+  `access_log_json` writes the line as JSON. Both go through `std.log`,
+  so an app that wants bare JSON lines sets its `logFn`. Left: fields of
+  the app's choosing, and a stream's body length (`after` runs when its
+  head goes, `streaming.md`).
+- **Metrics.** **In:** `http.Metrics`, answers and latency per route,
+  method and status, in Prometheus' text format. Left: requests in flight
+  (`after` doesn't run for a client that left, so a gauge would leak), a
+  blocking scope's running and waiting counts, and what no route has,
+  which quic-zig answers and would have to count.
+- **Readiness.** **In:** `http.Readiness`, a route that turns 503 when
+  the app says so, ahead of a drain.
 - **Tracing:** read and pass on `traceparent`, with OpenTelemetry export as
   an option rather than a dependency.
 - **Auth built-ins:** `Bearer` compares against one fixed token. Wanted:
   Basic auth, JWT verification (HS256 and ES256 from std.crypto), and a
-  token lookup that can block (`blocking.md`, phase 3).
-- **Health and readiness:** trivial routes, but a readiness that flips
-  during a drain (`server.md`) is worth having built in.
+  token lookup that can block, as `around` middleware.
+- **Fuzzing.** **In:** `src/tests/fuzz_test.zig` feeds this package's
+  parsers seeded mutations on every test run, and the fuzzer's inputs
+  under `--fuzz`. Left: a scheduled CI job that runs `--fuzz` for a while;
+  the tests run on Linux and macOS only.

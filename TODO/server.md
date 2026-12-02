@@ -28,18 +28,17 @@ over each `stall_timeout_ms` on HTTP/1.1 and HTTP/3, and cuts off a file
 or a streamed answer its client leaves unread that long. A blocking
 scope's `deadline` bounds its handlers. Left over:
 
-- A handler on the loop that never answers holds its request until the
-  client leaves.
 - An HTTP/3 HEADERS frame trickled in holds a QUIC stream, up to the
   connection's stream limit.
 - An answer read slowly but steadily is never cut off: answers have no
   rate floor, as `websocket.min_receive_rate` gives WebSocket output.
 
-## Graceful shutdown
+## Options
 
-quic-zig's HTTP/1.1 server has `drain()`: stop accepting, close idle
-connections. `http.Server` doesn't expose it, and nothing waits a bounded
-time for requests in flight before stopping.
+`http.Server.Options` names `address`, `port`, `max_connections`,
+`trusted_proxies` and `tls`; quic-zig's timeouts and limits run at their
+defaults. Left: pass its `http1.Config` and server options through whole,
+rather than name them again here one at a time.
 
 ## Static files
 

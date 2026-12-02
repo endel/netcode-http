@@ -71,9 +71,30 @@ of the `Pending`'s own before its arena, whose allocations are atomic in
 Zig 0.17. A few hundredths of a µs each at most: measure before keeping
 any.
 
-Compression, request IDs, logs and metrics, HTTP/2,
+Compression, tracing and auth built-ins (`operations.md`), HTTP/2,
 `web-app.md`, the zio spike (`blocking.md` phase 6), handlers as fibers on
 the loop (phase 7).
+
+## Whose it is
+
+This package routes, decodes, runs handlers and middleware, and answers.
+quic-zig owns the connection: listening, TLS, parsing the head, timeouts,
+flow control, noticing a client gone. `http.Server` only starts quic-zig's
+servers and passes their options on. So these are quic-zig's to do, and
+nothing here should stand in for them meanwhile:
+
+- A client gone mid-exchange on HTTP/1.1, reported as `onHttpGone`
+  (`blocking.md`, phase 2).
+- Slow clients: an HTTP/3 HEADERS frame trickled in, an answer read
+  slowly but steadily (`server.md`, Timeouts).
+- Every core: the steer router as a worker pool (`server.md`).
+- Certificates reloaded without a restart.
+- A drain with a grace of its own (`server.md`).
+- Pausing a request's body (`streaming.md`).
+- Fuzzing the head's parsers. Its `src/fuzz.zig` targets start with
+  `smith.in orelse return`, and under `-ffuzz` Zig 0.17 hands them a
+  `Smith` whose `in` is null: they return at once, so only the seed
+  corpus runs. `smith.slice(&buf)` reads the fuzzer's bytes.
 
 ## Out of scope
 
