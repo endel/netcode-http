@@ -114,8 +114,8 @@ It does not start the next group, even with time to spare.
     after 16 rounds; untuned.
   - `Pool.drain` polls, and waits out a callback that is running.
   - The seat's lock and `pending` need seq_cst (a request was left
-    unread about once in 100k on this Mac with less). Linux on x86 was
-    never run: the VM is arm64.
+    unread about once in 100k on this Mac with less). Run on x86 since:
+    see below.
   - No IOCP. Awake workers following load is step 5.
   - The abort seen once in a full Linux run didn't come back in 16 more.
 - 2026-12-02, group 4 (steps 5 and 6, and the benchmark run), in the
@@ -168,6 +168,18 @@ It does not start the next group, even with time to spare.
   - `Pendings` takes a lock per request now, with `loops` too.
   - Merge, push and http's pin: for the owner to say. http's
     `every-core` can't merge to main before the pin moves.
+- 2026-12-02, x86_64 (the builder: Debian 12, kernel 6.1,
+  2 vCPUs of one Skylake core, 3 GiB; test binaries cross-built on the
+  Mac and copied, with the trees, to `/root/qz-every-core`, still there).
+  The queue's tests pass 100 times over, http's 85 five times, quic-zig's
+  other suites twice. That settles the open item of group 3: the queue
+  had only run on arm64. Two hardware threads can't say anything of
+  spreading over cores, so no benchmark was run there.
+  - `handover: streams and datagrams carry on across it, and the client
+    moves to the new server's CIDs` times out there about one run in
+    four, on quic-zig's main (5e0d568) as on both branches: not this
+    work's, and not looked into. The build has no AES there (TLS on
+    ChaCha20 in software), which may be all it is.
 
 ## Where the code is now
 
