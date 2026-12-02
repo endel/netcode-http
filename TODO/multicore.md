@@ -234,6 +234,31 @@ It does not start the next group, even with time to spare.
     had the queue 15 to 20% behind on empty handlers. Which of the two
     a real multi-core Linux machine looks like is the open question
     before `Balance.preferred` changes there.
+- 2026-12-02, the Mac, quiet enough: load average 5 before each run (a
+  system service, `ANECompilerService`, on one core throughout, and the
+  terminal on half of one), against 17 to 29 for the run that was
+  spoiled. Both `every-core` branches at f06328c and a4b0c63.
+  - Topcoat (`results/topcoat-macos/`), ten threads, the shared queue
+    as the app's default here; `verify` passes. The client is the limit
+    near 137k requests a second, where `plaintext`, `about` and the API
+    routes of all three apps sit level. Below it, netcode-http against
+    Axum + Maud: `home` 110k against 114k, `listing` 85k against 86k,
+    `detail` 102k against 109k, `orders` 28.4k against 19.6k. It does
+    that on fewer cores: 2.4 to 3.0 where Axum uses 2.7 to 5.6 (`orders`
+    4.9 against 6.8), 46k requests per CPU-second against 32k. p99 is
+    under 1 ms on every page but `orders` (0.80 `home`, 0.97 `listing`,
+    0.85 `detail`, against Axum's 1.07, 2.21, 1.40); `orders` 13.7 ms
+    against 12.0. Startup read 1089 ms once, not looked into.
+  - The responders (`results/pool-macos-quiet.txt`). Heavy handlers:
+    the queue's p99 at ten threads is 2.1 ms against the dealt loops'
+    6.7 (20k iterations) and 3.2 against 6.5 (100k), throughput within
+    2%; parking changes nothing there. Empty handlers: the pool is 20 to
+    25% under bare libxev and Tokio whichever way it balances (110k
+    against 144k at four threads), so that gap is `http1`'s per request,
+    not the queue's; the queue costs 17% more CPU per request than
+    dealing at four threads (45k against 54k a CPU-second). Without
+    parking, ten threads on empty handlers spend 3.65 cores for 96k;
+    with it, 2.54 for 109k.
 
 ## Where the code is now
 
