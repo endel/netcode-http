@@ -357,6 +357,12 @@ pub const Router = struct {
         return node;
     }
 
+    /// Whether any route is a WebSocket's.
+    pub fn hasUpgrades(self: *const Router) bool {
+        for (self.entries.items) |e| if (e.method == null) return true;
+        return false;
+    }
+
     /// Where a WebSocket upgrade to `req`'s path leads; null when no route takes one.
     pub fn findUpgrade(self: *const Router, req: *const Request) ?Found {
         var found = self.lookup(true, req) orelse return null;

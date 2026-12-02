@@ -5,6 +5,10 @@
 - `http.Server` takes `workers`: served from several threads, each with an
   event loop and its share of the connections, HTTP/3 ones with `tls`; 0 is
   one per core. Handlers then run on all of them at once.
+- `http.Server` takes `scheduler`: with `.shared`, the default on macOS,
+  `workers` share plain HTTP/1.1 connections and each request goes to
+  whichever is free, so a slow handler no longer holds up the requests
+  that happened to be on its thread.
 - `http.Signer`: links signed with a key, optionally expiring, and the
   middleware that answers 403 to any other.
 - `http.SameOrigin`: cross-site requests that change something are 403,

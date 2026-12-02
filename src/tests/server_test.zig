@@ -442,12 +442,17 @@ fn whichThread(ctx: *http.Context(.{})) !void {
     try ctx.text(200, try std.fmt.allocPrint(ctx.arena, "{d}", .{std.Thread.getCurrentId()}));
 }
 
+fn whichThreadSlowly(ctx: *http.Context(.{})) !void {
+    sys.sleepNs(40 * std.time.ns_per_ms);
+    return whichThread(ctx);
+}
+
 test "workers: connections are served from several threads, and a drain stops them all" {
     var router: http.Router = .init(gpa);
     defer router.deinit();
     try router.get("/thread", {}, whichThread);
 
-    const server = try http.Server.create(gpa, &router, .{ .workers = 4 });
+    const server = try http.Server.create(gpa, &router, .{ .workers = 4, .scheduler = .loops });
     defer server.destroy();
 
     var threads: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
@@ -467,6 +472,91 @@ test "workers: connections are served from several threads, and a drain stops th
     const port = server.port();
     server.drain(1_000);
     try std.testing.expectError(error.ConnectionRefused, dial(port));
+}
+
+test "workers sharing their connections: requests that hold a thread don't wait for each other" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.get("/thread", {}, whichThreadSlowly);
+    try router.get("/hello", {}, hello);
+
+    const server = try http.Server.create(gpa, &router, .{ .workers = 4, .scheduler = .shared });
+    defer server.destroy();
+
+    var bufs: [4][1024]u8 = undefined;
+    var lens: [4]usize = @splat(0);
+    var clients: [4]std.Thread = undefined;
+    const t0 = sys.nanoTimestamp();
+    for (&clients, &bufs, &lens) |*t, *buf, *len| {
+        t.* = try std.Thread.spawn(.{}, support.fetchInto, .{ server.port(), "GET /thread HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", buf, len });
+    }
+    for (clients) |t| t.join();
+    // One after another on a thread they would take 160 ms.
+    try std.testing.expect(sys.nanoTimestamp() - t0 < 140 * std.time.ns_per_ms);
+    var threads: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
+    defer threads.deinit(gpa);
+    for (&bufs, lens) |*buf, len| try threads.put(gpa, try std.fmt.parseInt(u64, bodyOf(buf[0..len]), 10), {});
+    try std.testing.expect(threads.count() >= 2);
+
+    // Many requests, so that their state changes hands between threads.
+    var buf: [1024]u8 = undefined;
+    for (0..200) |_| try expectEqualStrings("hello", bodyOf(try fetch(server.port(), "GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf)));
+
+    const port = server.port();
+    server.drain(1_000);
+    try std.testing.expectError(error.ConnectionRefused, dial(port));
+}
+
+const Room = struct {
+    members: [4]?*http.WebSocket = @splat(null),
+    closed: std.atomic.Value(u32) = .init(0),
+};
+
+/// What one says, all hear: its sockets are one thread's.
+const Talk = struct {
+    pub fn open(_: *Room, _: *http.Context(.{})) !void {}
+
+    pub fn ready(room: *Room, ws: *http.WebSocket, _: *http.Call) void {
+        for (&room.members) |*m| if (m.* == null) {
+            m.* = ws;
+            break;
+        };
+        ws.sendText("in") catch {};
+    }
+
+    pub fn message(room: *Room, _: *http.WebSocket, data: []const u8, _: http.WebSocket.Kind) void {
+        for (room.members) |m| if (m) |ws| ws.sendText(data) catch {};
+    }
+
+    pub fn close(room: *Room, ws: *http.WebSocket, _: u16, _: []const u8) void {
+        for (&room.members) |*m| if (m.* == ws) {
+            m.* = null;
+        };
+        _ = room.closed.fetchAdd(1, .release);
+    }
+};
+
+test "workers sharing their connections: a WebSocket route reaches every socket, requests served beside them" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var room: Room = .{};
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.ws("/room", &room, Talk);
+    try router.get("/hello", {}, hello);
+    const server = try http.Server.create(gpa, &router, .{ .workers = 4, .scheduler = .shared });
+    defer server.destroy();
+
+    var buf: [512]u8 = undefined;
+    var fds: [3]std.posix.fd_t = undefined;
+    for (&fds) |*fd| {
+        fd.* = try wsOpen(server.port(), "/room");
+        try expectEqualStrings("in", try wsRead(fd.*, &buf));
+    }
+    defer for (fds) |fd| sys.close(fd);
+    try expectEqualStrings("hello", bodyOf(try fetch(server.port(), "GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf)));
+    try wsWrite(fds[1], 1, "all");
+    for (fds) |fd| try expectEqualStrings("all", try wsRead(fd, &buf));
 }
 
 test "workers with tls: HTTP/3 connections are served from several threads, and a drain stops them all" {

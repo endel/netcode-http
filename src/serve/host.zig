@@ -463,7 +463,12 @@ pub const Host = struct {
 /// Requests' state, kept between them so a request costs no allocation
 /// (`Host.pendings`). The app keeps it, one per loop: a `Host` may live no
 /// longer than a callback. The Hosts sharing one share their `gpa`.
+///
+/// A request goes back to the one it came from, from whichever thread
+/// ends it: with workers sharing their connections that isn't the one
+/// that began it.
 pub const Pendings = struct {
+    lock: std.atomic.Value(bool) = .init(false),
     free: ?*Host.Pending = null,
     len: u32 = 0,
     /// At most this many kept; past it, a request's state is freed.
@@ -477,7 +482,13 @@ pub const Pendings = struct {
         while (self.pop()) |p| p.destroy();
     }
 
+    fn take(self: *Pendings) void {
+        while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+    }
+
     fn pop(self: *Pendings) ?*Host.Pending {
+        self.take();
+        defer self.lock.store(false, .release);
         const p = self.free orelse return null;
         self.free = p.next;
         self.len -= 1;
@@ -486,8 +497,10 @@ pub const Pendings = struct {
 
     /// False when it's full: the caller frees `p`.
     fn keep(self: *Pendings, p: *Host.Pending) bool {
-        if (self.len == self.max) return false;
         _ = p.arena.reset(.{ .retain_with_limit = kept_bytes });
+        self.take();
+        defer self.lock.store(false, .release);
+        if (self.len == self.max) return false;
         p.next = self.free;
         self.free = p;
         self.len += 1;

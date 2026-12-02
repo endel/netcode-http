@@ -491,10 +491,17 @@ defer api.destroy();
 api.drain(10_000); // on the way out: no new connections, and stop once those open are done
 ```
 
-`workers` serves from several threads, each with an event loop and the
-connections it was given, HTTP/3 ones too with `tls`; 0 is one per core.
-Handlers then run on all of them at once, so what they share must be safe
-for that, and a WebSocket route reaches only its own thread's sockets.
+`workers` serves from several threads, HTTP/3 too with `tls`; 0 is one
+per core. Handlers then run on all of them at once, so what they share
+must be safe for that, and a WebSocket route reaches only its own thread's
+sockets.
+
+`scheduler` says how they divide plain HTTP/1.1 connections. `.loops`
+keeps each on the thread that took it. `.shared` gives each request to
+whichever thread is free, so a slow handler holds up only its own
+request, and parks the threads the load doesn't need; a request's steps
+may then run on different threads, and WebSockets are all on one thread
+more. The default is `.shared` on macOS and `.loops` on Linux.
 
 ```zig
 const site = try http.Server.create(gpa, &router, .{ .port = 8080, .workers = 0 });

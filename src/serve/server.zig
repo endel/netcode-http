@@ -4,9 +4,9 @@
 //! Its handlers may block that thread only as long as its other requests
 //! can wait; longer work goes to a `blocking` scope.
 //!
-//! `workers` serves from several threads, each with a loop of its own and
-//! the connections it was given, over either: handlers then run on all of
-//! them at once.
+//! `workers` serves from several threads, over either: handlers then run
+//! on all of them at once. How the threads divide the connections is
+//! quic-zig's (`Options.scheduler`).
 //!
 //! ```zig
 //! const admin = try http.Server.create(gpa, &router, .{ .port = 4480 });
@@ -54,12 +54,13 @@ pub const Server = struct {
         tls: *event_loop.Pool(App),
     };
 
-    /// What one of a pool's loops keeps to itself.
+    /// What one of a pool's threads keeps to itself.
     const Worker = struct {
         host: Host,
         sockets: Sockets = .{},
         pendings: Pendings = .{},
         app: App = undefined,
+        requests: Requests = undefined,
     };
 
     pub const Options = struct {
@@ -68,13 +69,17 @@ pub const Server = struct {
         port: u16 = 0,
         /// Connections served at once; the rest wait in the listen backlog.
         max_connections: u32 = 64,
-        /// Threads serving, each with an event loop and its share of the
-        /// connections (`max_connections` each); 0 is one per core. Past
-        /// one, handlers run on several threads at once, so what they
-        /// share must be safe for that, and a WebSocket route reaches only
-        /// the sockets of its own thread. A connection stays with the
-        /// thread that took it, HTTP/3 ones too.
+        /// Threads serving (`max_connections` each); 0 is one per core.
+        /// Past one, handlers run on several threads at once, so what they
+        /// share must be safe for that, and a request's next step may run
+        /// on another thread than its last: `ctx.onLoop` runs on whichever
+        /// has the request then. A WebSocket route reaches only the
+        /// sockets of its own thread.
         workers: u32 = 1,
+        /// How `workers` divide plain HTTP/1.1 connections. HTTP/3 ones,
+        /// and with `tls` HTTP/1.1 ones too, stay with the thread that
+        /// took them.
+        scheduler: Scheduler = .auto,
         /// `Host.trusted_proxies`: addresses, or networks as `"10.0.0.0/8"`.
         /// `create` fails with `error.InvalidNetwork` on an entry that's neither.
         trusted_proxies: []const []const u8 = &.{},
@@ -83,6 +88,21 @@ pub const Server = struct {
         tls: ?Tls = null,
 
         pub const Tls = struct { cert_path: []const u8, key_path: []const u8 };
+
+        pub const Scheduler = enum {
+            /// What quic-zig prefers here: `shared` on macOS, `loops` on
+            /// Linux.
+            auto,
+            /// A connection stays with the thread that took it, each on
+            /// an event loop of its own.
+            loops,
+            /// The threads share the connections, each request going to
+            /// whichever is free: a slow handler holds up no request but
+            /// its own. Threads the load doesn't need are parked.
+            /// WebSockets are all on one thread more, so their routes
+            /// reach every socket.
+            shared,
+        };
     };
 
     /// Binds, then serves from a thread of its own until `destroy`.
@@ -150,7 +170,16 @@ pub const Server = struct {
             .port = opts.port,
             .alt_svc = false,
             .max_connections = opts.max_connections,
-        }, .{ .address = opts.address, .quic_port = opts.port }, .{ .workers = opts.workers }) };
+        }, .{ .address = opts.address, .quic_port = opts.port }, .{
+            .workers = opts.workers,
+            .balance = switch (opts.scheduler) {
+                .auto => http1.Pool.Balance.preferred,
+                .loops => .auto,
+                .shared => .shared,
+            },
+            // Beside a shared queue, which serves no WebSocket.
+            .loops = if (self.host.router.hasUpgrades()) 1 else 0,
+        }) };
         errdefer switch (pool) {
             inline else => |p| p.destroy(),
         };
@@ -163,13 +192,17 @@ pub const Server = struct {
             w.host.sockets = &w.sockets;
             w.host.pendings = &w.pendings;
             w.app = .{ .host = &w.host };
+            w.requests = .{ .host = &w.host };
         }
         self.mode = .{ .pool = .{ .pool = pool, .workers = workers } };
         switch (pool) {
             .plain => |p| {
                 const handlers = try gpa.alloc(http1.Handlers, workers.len);
                 defer gpa.free(handlers);
-                for (workers, handlers) |*w, *h| h.* = http1.handlersFor(Host, &w.host);
+                // A shared queue's workers come first, and take no upgrade.
+                for (workers, handlers, 0..) |*w, *h, i| {
+                    h.* = if (i < p.queued()) http1.handlersFor(Requests, &w.requests) else http1.handlersFor(Host, &w.host);
+                }
                 try p.start(handlers);
             },
             .tls => |p| {
@@ -278,6 +311,27 @@ pub const Server = struct {
         _ = r catch {};
         self_opt.?.check(loop);
         return .disarm;
+    }
+};
+
+/// A `Host`'s requests without its WebSockets, for threads that serve none.
+const Requests = struct {
+    host: *Host,
+
+    pub fn onHttpHead(self: *Requests, ex: *event_loop.Exchange) void {
+        self.host.onHttpHead(ex);
+    }
+    pub fn onHttpBody(self: *Requests, ex: *event_loop.Exchange, data: []const u8) void {
+        self.host.onHttpBody(ex, data);
+    }
+    pub fn onHttpEnd(self: *Requests, ex: *event_loop.Exchange) void {
+        self.host.onHttpEnd(ex);
+    }
+    pub fn onHttpGone(self: *Requests, ex: *event_loop.Exchange) void {
+        self.host.onHttpGone(ex);
+    }
+    pub fn onHttpWritable(self: *Requests, ex: *event_loop.Exchange) void {
+        self.host.onHttpWritable(ex);
     }
 };
 
