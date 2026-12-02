@@ -99,8 +99,9 @@ pub const Host = struct {
         const found = self.router.findUpgrade(&head) orelse return false;
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        var call: context.Call = .{ .request = head, .response = .init(arena.allocator()) };
+        var call: context.Call = .{ .request = head, .response = .init(arena.allocator()), .route = found.target.?.pattern };
         call.request.client = address.clientOf(req.peerAddress(), head.headers, self.trusted_proxies);
+        call.request.from_proxy = address.isProxy(req.peerAddress(), self.trusted_proxies);
         if (!found.before(&call)) found.run(&call);
         // Answered, or refused with an error: no socket.
         if (call.response.answered) {
@@ -158,11 +159,12 @@ pub const Host = struct {
         const found = self.router.find(&head) orelse return ex.pass();
         const p = self.acquire() catch return ex.abort();
         const arena = p.arena;
-        p.* = .{ .arena = arena, .pool = self.pendings, .ex = ex, .call = .{ .request = head, .response = undefined }, .found = found, .content_length = ex.content_length };
+        p.* = .{ .arena = arena, .pool = self.pendings, .ex = ex, .call = .{ .request = head, .response = undefined, .route = if (found.target) |t| t.pattern else "" }, .found = found, .content_length = ex.content_length };
         const a = p.arena.allocator();
         p.call.response = .init(a);
         p.call.request = copyHead(a, &head) catch return fail(p, 500);
         p.call.request.client = address.clientOf(ex.peerAddress(), head.headers, self.trusted_proxies);
+        p.call.request.from_proxy = address.isProxy(ex.peerAddress(), self.trusted_proxies);
         ex.user_data = p;
         if (p.found.before(&p.call)) return answer(p);
         const target = found.target orelse {

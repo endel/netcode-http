@@ -26,6 +26,9 @@ pub const Request = struct {
     /// Who sent it: the peer, or behind a trusted proxy the client it names
     /// (`Host.trusted_proxies`).
     client: Address = .{},
+    /// It came through a trusted proxy: what that added to its headers
+    /// (`X-Request-Id`, say) is the proxy's word, not the client's.
+    from_proxy: bool = false,
 
     pub fn path(self: *const Request) []const u8 {
         return self.target[0 .. std.mem.indexOfScalar(u8, self.target, '?') orelse self.target.len];
@@ -220,6 +223,9 @@ fn cookieSafe(text: []const u8, attribute: bool) bool {
 pub const Call = struct {
     request: Request,
     response: Response,
+    /// Its route's pattern, prefix and all: `/users/:id`. Empty for a path
+    /// asked with a method no route of it takes.
+    route: []const u8 = "",
     /// The handler's: a blocking scope's `Io`, `std.Io.failing` on the loop.
     io: std.Io = .failing,
     /// While a blocking handler runs: its loop's Mailbox (`Context.onLoop`).

@@ -203,14 +203,6 @@ pub const RateLimit = struct {
     }
 };
 
-/// A line per answer: client, method, target, status and body length.
-pub const access_log: Middleware = .{ .after = logAnswer };
-
-fn logAnswer(_: ?*const anyopaque, call: *Call) void {
-    const req = &call.request;
-    std.log.scoped(.http).info("{f} {t} {s} {d} {d}", .{ req.client, req.method, req.target, call.response.status, call.response.body.len });
-}
-
 test "a bucket empties, refills with time, and each client has its own" {
     var limit: RateLimit = .init(std.testing.allocator, 2, 2);
     defer limit.deinit();

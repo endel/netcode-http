@@ -259,7 +259,10 @@ try admin.get("/stats", app, stats);
 - `http.RateLimit`: a token bucket per client, or 429. An IPv6 client is
   its `/64` (`ip6_prefix`); past `max_clients` busy at once, a new one is
   turned away rather than everyone's bucket starting over.
-- `http.access_log`: a line per answer, the client's address first.
+- `http.access_log`: a line per answer, the client's address first, then
+  what it asked, the status, the time it took and its id. `access_log_json`
+  writes the same as a JSON object per line.
+- `http.RequestId`, `http.Metrics`: [below](#in-production).
 
 Behind a proxy such as routez, list it in `trusted_proxies` (the `Host`'s,
 or `http.Server`'s option): a request from it is the client its
@@ -268,6 +271,43 @@ log use. Anyone else's `X-Forwarded-For` is ignored.
 
 A scope's `limit(n)` takes bodies up to `n` whatever its routes' `Spec`
 says, for a limit known at run time.
+
+## In production
+
+```zig
+const ids: http.RequestId = .{};
+var metrics: http.Metrics = .init(gpa);
+defer metrics.deinit(); // after the router's
+var ready: http.Readiness = .{};
+
+const api = try router.scope("/api").with(&.{ ids.middleware(), metrics.middleware(), http.access_log });
+try router.get("/metrics", &metrics, http.Metrics.serve);
+try router.get("/ready", &ready, http.Readiness.serve);
+```
+
+- `http.RequestId` gives each request an id, echoed as `X-Request-Id`,
+  logged, and the handler's as `ctx.local(http.RequestId.Id)`. One a
+  trusted proxy sent is kept, so a request has one id on both; anyone
+  else's is replaced. First in the list, so an answer the others send has
+  it too.
+- `http.Metrics` counts answers and times them, per route (its pattern,
+  `/api/users/:id`), method and status; `Metrics.serve` answers
+  Prometheus: `http_requests_total` and the
+  `http_request_duration_seconds` histogram. It sees what its scopes'
+  routes answer: a path no route has is the transport's.
+- `http.Readiness.serve` is 200 until `ready.set(false)`, then 503. On the
+  way out, turn it off, wait the balancer's interval, then drain:
+
+```zig
+ready.set(false);
+try io.sleep(.fromSeconds(5), .awake); // the balancer stops sending
+api_server.drain(10_000);
+```
+
+`zig build test` feeds each of the package's own parsers (queries, forms,
+multipart, cookies, `X-Forwarded-For`, routes, `Range` and static paths)
+a few thousand mutated inputs; `zig build test --fuzz` keeps going. The
+request's head is quic-zig's to parse, and to fuzz.
 
 ## Work that blocks
 

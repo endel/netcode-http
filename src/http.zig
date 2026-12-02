@@ -19,6 +19,7 @@ const std = @import("std");
 const router = @import("router.zig");
 const context = @import("context.zig");
 const middleware = @import("middleware.zig");
+const observe = @import("observe.zig");
 
 pub const Router = router.Router;
 pub const Scope = router.Scope;
@@ -69,7 +70,14 @@ pub const Next = middleware.Next;
 pub const Bearer = middleware.Bearer;
 pub const Cors = middleware.Cors;
 pub const RateLimit = middleware.RateLimit;
-pub const access_log = middleware.access_log;
+/// An id per request, a proxy's kept, echoed on the answer.
+pub const RequestId = observe.RequestId;
+/// Requests and their latencies per route, for Prometheus.
+pub const Metrics = observe.Metrics;
+/// Whether the server takes traffic, for a load balancer to ask.
+pub const Readiness = observe.Readiness;
+pub const access_log = observe.access_log;
+pub const access_log_json = observe.access_log_json;
 
 /// Serving a router from quic-zig's listeners.
 pub const quic = @import("serve/host.zig");
@@ -88,4 +96,6 @@ test {
     _ = @import("tests/files_test.zig");
     _ = @import("tests/fuzz_test.zig");
     _ = middleware;
+    _ = observe;
+    _ = @import("tests/observe_test.zig");
 }

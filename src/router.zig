@@ -228,6 +228,8 @@ pub const Router = struct {
     reapers: std.ArrayList(*Reaper) = .empty,
 
     pub const Target = struct {
+        /// Its path as it was added, prefix and all (`Call.route`).
+        pattern: []const u8 = "",
         thunk: Thunk,
         app: ?*anyopaque,
         max_body: usize,
@@ -343,6 +345,7 @@ pub const Router = struct {
         const a = self.arena.allocator();
         const t = try a.create(Target);
         t.* = target;
+        t.pattern = path;
         try self.entries.append(a, .{ .method = method, .path = path, .target = t });
         slot.* = t;
     }

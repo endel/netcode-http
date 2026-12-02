@@ -107,6 +107,11 @@ pub fn clientOf(peer: *const std.posix.sockaddr.storage, headers: anytype, trust
     return resolve(.fromSockaddr(peer), forwarded_for, trusted);
 }
 
+/// Whether a connection from `peer` is a trusted proxy's.
+pub fn isProxy(peer: *const std.posix.sockaddr.storage, trusted: []const Network) bool {
+    return trusted.len > 0 and isTrusted(trusted, .fromSockaddr(peer));
+}
+
 fn resolve(peer: Address, forwarded_for: ?[]const u8, trusted: []const Network) Address {
     if (!isTrusted(trusted, peer)) return peer;
     var client = peer;
