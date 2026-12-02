@@ -142,6 +142,47 @@ fn listed(origins: []const []const u8, origin: []const u8) bool {
     return false;
 }
 
+/// Requests that change something, from the server's own pages only: what
+/// keeps another site's page from acting as a visitor it has a cookie of
+/// (CSRF), with no token to carry. GET, HEAD and OPTIONS pass, but a
+/// WebSocket's upgrade; so does a request no browser sent (it has neither
+/// `Sec-Fetch-Site` nor `Origin`), which carries no visitor's cookies.
+///
+/// A browser says where a request is from: `Sec-Fetch-Site`, or without it
+/// (plain HTTP, an old one) an `Origin` that must name the request's host.
+/// Any other page's is 403. After `Cors` in a scope's list, which answers
+/// the preflights.
+pub const SameOrigin = struct {
+    /// Other origins whose pages may, as browsers send them: `https://app.example`.
+    origins: []const []const u8 = &.{},
+    /// Pages of the same site at another origin too, a sibling subdomain's say.
+    same_site: bool = false,
+
+    pub fn middleware(self: *const SameOrigin) Middleware {
+        return .init(self);
+    }
+
+    pub fn before(self: *const SameOrigin, call: *Call) !void {
+        const req = &call.request;
+        const upgrade = req.header("upgrade") != null or req.header(":protocol") != null;
+        switch (req.method) {
+            .GET, .HEAD, .OPTIONS => if (!upgrade) return,
+            else => {},
+        }
+        const origin = req.header("origin");
+        if (origin) |o| if (listed(self.origins, o)) return;
+        if (req.header("sec-fetch-site")) |site| {
+            if (std.mem.eql(u8, site, "same-origin") or std.mem.eql(u8, site, "none")) return;
+            if (self.same_site and std.mem.eql(u8, site, "same-site")) return;
+            return error.Forbidden;
+        }
+        const o = origin orelse return; // not a browser
+        const sep = std.mem.indexOf(u8, o, "://") orelse return error.Forbidden; // `null`: a sandboxed page
+        const host = req.host() orelse return error.Forbidden;
+        if (!std.ascii.eqlIgnoreCase(o[sep + 3 ..], host)) return error.Forbidden;
+    }
+};
+
 /// Requests per client (`Request.client`, so behind a trusted proxy each
 /// client has its own): `per_second` on average, `burst` at once; past it,
 /// 429 with `Retry-After`. Every answer says where its client stands:

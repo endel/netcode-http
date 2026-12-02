@@ -2,12 +2,15 @@
 
 ## Unreleased
 
+- `http.SameOrigin`: cross-site requests that change something are 403,
+  from `Sec-Fetch-Site` or `Origin`. CSRF protection without a token.
 - `http.RateLimit` answers carry `X-RateLimit-Limit` and
   `X-RateLimit-Remaining`, and a 429's `Retry-After` is the real wait: it
   was always `1`. `RateLimit.per(gpa, count, window)` for limits per
   minute or day, and a `key` to count by user rather than address.
 - `http.Middleware.init(&v)` builds a middleware from `v`'s `before`,
   `around` and `after`, with no casts to write.
+- `Request.host()`: `:authority` or `Host`.
 - `http.RequestId`: an id per request, echoed as `X-Request-Id` and left
   for the handler and the log. A trusted proxy's is kept.
 - `http.Metrics`: answers and their latency per route, method and status,

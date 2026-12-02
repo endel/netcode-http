@@ -70,6 +70,8 @@ pub const Next = middleware.Next;
 pub const Bearer = middleware.Bearer;
 pub const Cors = middleware.Cors;
 pub const RateLimit = middleware.RateLimit;
+/// Another site's pages kept from acting as a visitor (CSRF), with no token.
+pub const SameOrigin = middleware.SameOrigin;
 /// An id per request, a proxy's kept, echoed on the answer.
 pub const RequestId = observe.RequestId;
 /// Requests and their latencies per route, for Prometheus.

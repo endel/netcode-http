@@ -278,6 +278,13 @@ try admin.get("/stats", app, stats);
   that knows the user. An IPv6 client is its `/64` (`ip6_prefix`); past
   `max_clients` busy at once, a new one is turned away rather than
   everyone's bucket starting over.
+- `http.SameOrigin`: only the server's own pages change anything, so
+  another site's can't act as a visitor whose cookie it rides on (CSRF).
+  No token: a browser says where a request is from (`Sec-Fetch-Site`, or
+  `Origin` against the host), and a cross-site POST, PUT, PATCH, DELETE or
+  WebSocket upgrade is 403. Requests no browser sent pass. `.origins`
+  lists other origins to take, `.same_site` sibling subdomains. After
+  `Cors` in the list.
 - `http.access_log`: a line per answer, the client's address first, then
   what it asked, the status, the time it took and its id. `access_log_json`
   writes the same as a JSON object per line.

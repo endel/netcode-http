@@ -45,6 +45,11 @@ pub const Request = struct {
         return parser.getHeader(self.headers, name);
     }
 
+    /// The host it was asked of, port and all: HTTP/3's `:authority`, or `Host`.
+    pub fn host(self: *const Request) ?[]const u8 {
+        return self.header(":authority") orelse self.header("host");
+    }
+
     /// The first cookie named `name`, as sent, its quotes off.
     pub fn cookie(self: *const Request, name: []const u8) ?[]const u8 {
         for (self.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "cookie")) {

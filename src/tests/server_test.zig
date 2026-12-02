@@ -206,6 +206,46 @@ test "Middleware.init: a type's hooks, handed their value" {
     try expectEqual(1, stamp.seen);
 }
 
+fn fromPage(c: *http.testing.Client, method: http.Method, headers: []const http.Header) !u16 {
+    return (try c.request(method, "/hello", .{ .headers = headers })).status.?;
+}
+
+test "same origin: another site's page can't post, the server's own and a script can" {
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    const own: http.SameOrigin = .{ .origins = &.{"https://admin.game.example"} };
+    const scope = try router.scope("").with(&.{own.middleware()});
+    try scope.post("/hello", {}, hello);
+    try scope.get("/hello", {}, hello);
+    var c: http.testing.Client = .init(gpa, &router);
+    defer c.deinit();
+
+    const host: http.Header = .{ .name = "Host", .value = "game.example" };
+    // What browsers say outright.
+    try expectEqual(200, try fromPage(&c, .POST, &.{ host, .{ .name = "Sec-Fetch-Site", .value = "same-origin" } }));
+    try expectEqual(200, try fromPage(&c, .POST, &.{ host, .{ .name = "Sec-Fetch-Site", .value = "none" } }));
+    try expectEqual(403, try fromPage(&c, .POST, &.{ host, .{ .name = "Sec-Fetch-Site", .value = "cross-site" } }));
+    try expectEqual(403, try fromPage(&c, .POST, &.{ host, .{ .name = "Sec-Fetch-Site", .value = "same-site" } }));
+    // Reading changes nothing, but a socket's upgrade is no read.
+    try expectEqual(200, try fromPage(&c, .GET, &.{ host, .{ .name = "Sec-Fetch-Site", .value = "cross-site" } }));
+    try expectEqual(403, try fromPage(&c, .GET, &.{ host, .{ .name = "Sec-Fetch-Site", .value = "cross-site" }, .{ .name = "Upgrade", .value = "websocket" } }));
+    // Without it, the Origin names the host or it's refused; HTTP/3 names its host `:authority`.
+    try expectEqual(200, try fromPage(&c, .POST, &.{ host, .{ .name = "Origin", .value = "https://game.example" } }));
+    try expectEqual(200, try fromPage(&c, .POST, &.{ .{ .name = ":authority", .value = "game.example" }, .{ .name = "Origin", .value = "https://GAME.example" } }));
+    try expectEqual(403, try fromPage(&c, .POST, &.{ host, .{ .name = "Origin", .value = "https://evil.example" } }));
+    try expectEqual(403, try fromPage(&c, .POST, &.{ host, .{ .name = "Origin", .value = "https://game.example.evil.example" } }));
+    try expectEqual(403, try fromPage(&c, .POST, &.{ host, .{ .name = "Origin", .value = "null" } }));
+    // A listed origin, whatever the browser calls it.
+    try expectEqual(200, try fromPage(&c, .POST, &.{ host, .{ .name = "Origin", .value = "https://admin.game.example" }, .{ .name = "Sec-Fetch-Site", .value = "same-site" } }));
+    // No browser: nothing of a visitor's rides along.
+    try expectEqual(200, try fromPage(&c, .POST, &.{host}));
+
+    const siblings: http.SameOrigin = .{ .same_site = true };
+    try (try router.scope("/site").with(&.{siblings.middleware()})).post("/hello", {}, hello);
+    const sibling = try c.request(.POST, "/site/hello", .{ .headers = &.{.{ .name = "Sec-Fetch-Site", .value = "same-site" }} });
+    try expectEqual(200, sibling.status.?);
+}
+
 fn whoAmI(ctx: *http.Context(.{})) !void {
     const text = try std.fmt.allocPrint(ctx.arena, "{f}", .{ctx.request.client});
     ctx.sendOwned(200, "text/plain", text);
