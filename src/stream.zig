@@ -188,19 +188,29 @@ pub const Feed = struct {
     lock: std.atomic.Value(bool) = .init(false),
     /// Under `lock`: nothing more is posted.
     closed: bool = false,
+    /// A message's memory kept for the next, so a steady feed allocates nothing.
+    spare: std.atomic.Value(?*Msg) = .init(null),
 
     /// What a client may leave unread before it is cut off.
     pub const behind_mark = 256 * 1024;
+    /// The spare is at least this, and nothing larger is kept as one.
+    const spare_min = 64;
+    const spare_max = 1024;
 
     pub const Msg = struct {
         post: Mailbox.Post,
         feed: *Feed,
         len: usize,
+        cap: usize,
         /// The holder let go: the stream ends whole.
         finish: bool,
 
         pub fn bytes(m: *Msg) []const u8 {
-            return @as([*]const u8, @ptrCast(m))[@sizeOf(Msg)..][0..m.len];
+            return m.room()[0..m.len];
+        }
+
+        fn room(m: *Msg) []u8 {
+            return @as([*]u8, @ptrCast(m))[@sizeOf(Msg)..][0..m.cap];
         }
     };
 
@@ -224,18 +234,17 @@ pub const Feed = struct {
     fn post(self: *Feed, pieces: []const []const u8, finish: bool) bool {
         var len: usize = 0;
         for (pieces) |piece| len += piece.len;
-        const raw = self.gpa.alignedAlloc(u8, .of(Msg), @sizeOf(Msg) + len) catch return false;
-        const m: *Msg = @ptrCast(raw.ptr);
-        m.* = .{ .post = .{ .run = self.on_loop }, .feed = self, .len = len, .finish = finish };
-        var at: usize = @sizeOf(Msg);
+        const m = self.take(len) orelse return false;
+        m.* = .{ .post = .{ .run = self.on_loop }, .feed = self, .len = len, .cap = m.cap, .finish = finish };
+        var at: usize = 0;
         for (pieces) |piece| {
-            @memcpy(raw[at..][0..piece.len], piece);
+            @memcpy(m.room()[at..][0..piece.len], piece);
             at += piece.len;
         }
         while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
         defer self.lock.store(false, .release);
         if (self.closed) {
-            self.gpa.free(raw);
+            self.give(m);
             return false;
         }
         if (finish) self.closed = true;
@@ -255,13 +264,38 @@ pub const Feed = struct {
 
     /// The transport's, once a message has run.
     pub fn drop(self: *Feed, m: *Msg) void {
-        const raw: []align(@alignOf(Msg)) u8 = @as([*]align(@alignOf(Msg)) u8, @ptrCast(m))[0 .. @sizeOf(Msg) + m.len];
-        self.gpa.free(raw);
+        self.give(m);
         self.unref();
     }
 
     pub fn unref(self: *Feed) void {
-        if (self.refs.fetchSub(1, .acq_rel) == 1) self.gpa.destroy(self);
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        if (self.spare.swap(null, .acquire)) |m| self.free(m);
+        self.gpa.destroy(self);
+    }
+
+    /// The spare if it fits. Allocating each on the writer's thread and
+    /// freeing it on the loop's would hand the allocator's memory from
+    /// one to the other for good.
+    fn take(self: *Feed, len: usize) ?*Msg {
+        if (self.spare.swap(null, .acquire)) |m| {
+            if (m.cap >= len) return m;
+            self.free(m);
+        }
+        const cap = @max(len, spare_min);
+        const raw = self.gpa.alignedAlloc(u8, .of(Msg), @sizeOf(Msg) + cap) catch return null;
+        const m: *Msg = @ptrCast(raw.ptr);
+        m.cap = cap;
+        return m;
+    }
+
+    fn give(self: *Feed, m: *Msg) void {
+        if (m.cap > spare_max) return self.free(m);
+        if (self.spare.swap(m, .acq_rel)) |old| self.free(old);
+    }
+
+    fn free(self: *Feed, m: *Msg) void {
+        self.gpa.free(@as([*]align(@alignOf(Msg)) u8, @ptrCast(m))[0 .. @sizeOf(Msg) + m.cap]);
     }
 };
 
