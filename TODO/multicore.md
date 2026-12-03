@@ -268,6 +268,19 @@ It does not start the next group, even with time to spare.
   machine's loopback and oha carry, and the 7% behind Axum in the
   Topcoat run was the order of its runs. The lead that is there is in
   cores, and in p99 (1.05 ms against 2.46).
+- 2026-12-02, `http1`'s cost per request beside the bare responders.
+  A profile on the Mac has parsing and dispatch at about 3% of the CPU
+  time, the rest in system calls, and `strace -c` on the builder counted
+  them: two `sendto` a request where libxev and Tokio make one,
+  `HttpRequest.respond` writing head and body apart. One `sendmsg` now
+  (quic-zig `every-core`). Builder, two threads, three rounds, requests
+  a second: a listener each 44k to 54k, the queue 42k to 56k, libxev 58k,
+  Tokio 55k. Mac, four threads: dealt 109k to 137k, the queue 107k to
+  133k, libxev and Tokio 143k; requests per CPU-second 55k to 77k dealt
+  and 45k to 63k on the queue. http's own path already made one send
+  (`strace` on `/health`), so Topcoat's numbers don't move with this.
+  What the queue still adds on Linux is an `epoll_pwait` a request, one
+  event a wait.
 
 ## Where the code is now
 
