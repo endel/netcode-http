@@ -1,0 +1,17 @@
+[package]
+name = "sse-topcoat"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+futures-core = "0.3"
+futures-util = "0.3"
+tokio = { version = "1.51.1", features = ["macros", "rt-multi-thread", "time"] }
+topcoat = { path = "../../../../topcoat/crates/topcoat", features = ["sse"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[workspace]
