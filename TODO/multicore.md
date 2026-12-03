@@ -320,6 +320,19 @@ It does not start the next group, even with time to spare.
     and 62k to 84k a CPU-second, heavy handlers unchanged. In the VM 85
     is 2 to 5% worse on empty handlers and in the heavy p99, so Linux
     stays at 60.
+- 2026-12-02, Topcoat on the Mac with all of it in
+  (`results/topcoat-macos-2/`; quic-zig 5efffa1, http a4b0c63), load
+  average 2.8 at the start: netcode-http ahead of Axum + Maud in all
+  nine in requests a second (`orders` 1.65, `listing` 1.21, `detail`
+  1.13, `plaintext` 1.10, the rest 1.02 to 1.08), in p99 in all nine
+  (`listing` 1.17 ms against 2.85, `detail` 1.13 against 2.36, `orders`
+  10.9 against 14.2), on fewer cores in all nine (1.8 to 2.8, `orders`
+  4.4, against 2.5 to 4.9 and 5.9) and in peak memory (28 MiB against
+  35). 49k requests a CPU-second against 31k. `verify` passes. Startup
+  read 581 ms beside Axum's 620 and Topcoat's 433: the runner's first
+  launch of a fresh binary here, not the server (22 ms on the builder).
+  The shared-queue tests 100 runs of 100 on macOS and in the Linux VM,
+  http's suite 40 of 40 on macOS.
 
 ## Where the code is now
 

@@ -1,0 +1,2081 @@
+{
+  "schema_version": 1,
+  "runner_version": "0.12.1",
+  "started_at": "2026-12-03T02:41:38.469796Z",
+  "finished_at": "2026-12-03T02:51:44.476423Z",
+  "interrupted": false,
+  "config": {
+    "profile": "standard",
+    "apps": [
+      "axum-maud",
+      "topcoat",
+      "netcode-http"
+    ],
+    "skip": [],
+    "scenarios": [],
+    "skip_scenarios": [],
+    "warmup": "5s",
+    "duration": "10s",
+    "runs": 1,
+    "connections": [
+      64
+    ],
+    "threads": 0,
+    "compression": false,
+    "allocator": "jemalloc",
+    "cooldown": "2s",
+    "build": true,
+    "payload": true,
+    "open": false,
+    "sample_interval": "250ms",
+    "request_timeout": "10s",
+    "idle_settle": "2s",
+    "cart_count": 3,
+    "thread_limit_margin": 0.5,
+    "expected_tools": {
+      "tailwindcss": "4.3.3"
+    },
+    "latency": {
+      "enabled": false,
+      "mode": "relative",
+      "fraction": 0.5,
+      "rate": 1000,
+      "rates": {},
+      "duration": "10s",
+      "connections": 64
+    }
+  },
+  "environment": {
+    "os": "Darwin",
+    "os_version": "macOS 26.6.2 Tahoe",
+    "kernel": "25.6.0",
+    "arch": "aarch64",
+    "cpu": "Apple M1 Pro",
+    "physical_cores": 10,
+    "logical_cores": 10,
+    "memory_bytes": 17179869184,
+    "memory_metric": "rss",
+    "git_commit": "f749336e2e65c4478252ccc5d865486653cdd7ff",
+    "git_dirty": true,
+    "oha": "oha 1.14.0",
+    "nix_shell": false,
+    "toolchains": {
+      "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+      "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+      "tailwindcss": "tailwindcss v4.3.3"
+    },
+    "tool_version_mismatches": {}
+  },
+  "scenarios": [
+    {
+      "id": "plaintext",
+      "title": "Plaintext",
+      "description": "GET /health, the framework floor",
+      "method": "GET",
+      "response": "text",
+      "sample_paths": [
+        "/health"
+      ],
+      "path_count": 1,
+      "body_count": 0
+    },
+    {
+      "id": "about",
+      "title": "About page",
+      "description": "Small, mostly static page in the shared layout",
+      "method": "GET",
+      "response": "html",
+      "sample_paths": [
+        "/about"
+      ],
+      "path_count": 1,
+      "body_count": 0
+    },
+    {
+      "id": "home",
+      "title": "Home page",
+      "description": "Hero, category links and 8 featured product cards",
+      "method": "GET",
+      "response": "html",
+      "sample_paths": [
+        "/"
+      ],
+      "path_count": 1,
+      "body_count": 0
+    },
+    {
+      "id": "listing",
+      "title": "Product listing",
+      "description": "24 product cards, category sidebar, sort links and pagination",
+      "method": "GET",
+      "response": "html",
+      "sample_paths": [
+        "/products?category=outdoor&sort=price-asc&page=1",
+        "/products?page=3"
+      ],
+      "path_count": 2,
+      "body_count": 0
+    },
+    {
+      "id": "detail",
+      "title": "Product detail",
+      "description": "Product, spec table, reviews, related products, rotating over every product",
+      "method": "GET",
+      "response": "html",
+      "sample_paths": [
+        "/products/1",
+        "/products/2",
+        "/products/3",
+        "/products/4",
+        "/products/5"
+      ],
+      "path_count": 240,
+      "body_count": 0
+    },
+    {
+      "id": "orders",
+      "title": "Orders table",
+      "description": "Large page: a table of 500 orders with formatted money and dates",
+      "method": "GET",
+      "response": "html",
+      "sample_paths": [
+        "/admin/orders"
+      ],
+      "path_count": 1,
+      "body_count": 0
+    },
+    {
+      "id": "api-list",
+      "title": "API: product list",
+      "description": "JSON for the listing query",
+      "method": "GET",
+      "response": "json",
+      "sample_paths": [
+        "/api/products?category=outdoor&sort=price-asc&page=1",
+        "/api/products?page=3"
+      ],
+      "path_count": 2,
+      "body_count": 0
+    },
+    {
+      "id": "api-detail",
+      "title": "API: product detail",
+      "description": "Full product JSON, rotating over every product",
+      "method": "GET",
+      "response": "json",
+      "sample_paths": [
+        "/api/products/1",
+        "/api/products/2",
+        "/api/products/3",
+        "/api/products/4",
+        "/api/products/5"
+      ],
+      "path_count": 240,
+      "body_count": 0
+    },
+    {
+      "id": "api-cart",
+      "title": "API: add to cart",
+      "description": "POST JSON, validate against the catalog, respond with the cart line",
+      "method": "POST",
+      "response": "json",
+      "sample_paths": [
+        "/api/cart"
+      ],
+      "path_count": 1,
+      "body_count": 635
+    }
+  ],
+  "apps": [
+    {
+      "id": "topcoat",
+      "name": "Topcoat",
+      "language": "Rust",
+      "kind": "rust",
+      "rendering": "ssr",
+      "description": "Topcoat on Tokio with view! components, module routing, Tailwind and assets bundled by the Topcoat CLI, and Topcoat's browser runtime for the two interactive pieces.",
+      "framework_version": "topcoat v0.12.1",
+      "status": "ok",
+      "error": null,
+      "build_secs": 92.6486655,
+      "artifact_bytes": 5708615,
+      "startup_ms": 433.116625,
+      "idle_memory_bytes": 8241152,
+      "cpu_affinity": null,
+      "scenarios": [
+        {
+          "id": "plaintext",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.003914667,
+                  "requests": 1314621,
+                  "successful_requests": 1314621,
+                  "rps": 131410.65710371878,
+                  "latency_ms": {
+                    "mean": 0.48534530066235093,
+                    "min": 0.036125,
+                    "p50": 0.48325,
+                    "p90": 0.573458,
+                    "p99": 0.734375,
+                    "p999": 1.631083,
+                    "max": 12.567834
+                  },
+                  "response_bytes": 2629242,
+                  "bytes_per_response": 2.0,
+                  "transfer_bytes_per_sec": 262821.31420743756,
+                  "status_codes": {
+                    "200": 1314621
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 11878400,
+                    "mean_memory_bytes": 10891763,
+                    "cpu_seconds": 28.133,
+                    "cpu_cores_used": 2.8121991176916543,
+                    "requests_per_cpu_second": 46728.788255785024,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 131410.65710371878,
+              "rps_max": 131410.65710371878
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "about",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005897,
+                  "requests": 1214602,
+                  "successful_requests": 1214602,
+                  "rps": 121388.61713247698,
+                  "latency_ms": {
+                    "mean": 0.5254385574896162,
+                    "min": 0.049332999999999995,
+                    "p50": 0.501458,
+                    "p90": 0.750792,
+                    "p99": 1.312875,
+                    "p999": 2.592125,
+                    "max": 13.166374999999999
+                  },
+                  "response_bytes": 13418922896,
+                  "bytes_per_response": 11048.0,
+                  "transfer_bytes_per_sec": 1341101442.0796058,
+                  "status_codes": {
+                    "200": 1214602
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 14385152,
+                    "mean_memory_bytes": 13543973,
+                    "cpu_seconds": 40.953,
+                    "cpu_cores_used": 4.0928864248752514,
+                    "requests_per_cpu_second": 29658.43772129026,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 121388.61713247698,
+              "rps_max": 121388.61713247698
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "home",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005126959,
+                  "requests": 937037,
+                  "successful_requests": 937037,
+                  "rps": 93655.6831152551,
+                  "latency_ms": {
+                    "mean": 0.681311707972028,
+                    "min": 0.060625000000000005,
+                    "p50": 0.618084,
+                    "p90": 1.072959,
+                    "p99": 1.9435419999999999,
+                    "p999": 3.857958,
+                    "max": 16.591792
+                  },
+                  "response_bytes": 30446206204,
+                  "bytes_per_response": 32492.0,
+                  "transfer_bytes_per_sec": 3043060455.780869,
+                  "status_codes": {
+                    "200": 937037
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 14893056,
+                    "mean_memory_bytes": 13647472,
+                    "cpu_seconds": 48.784,
+                    "cpu_cores_used": 4.875900145986344,
+                    "requests_per_cpu_second": 19207.87553296163,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 93655.6831152551,
+              "rps_max": 93655.6831152551
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "listing",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005413417,
+                  "requests": 641895,
+                  "successful_requests": 641895,
+                  "rps": 64154.77034755694,
+                  "latency_ms": {
+                    "mean": 0.9947283759555554,
+                    "min": 0.09025,
+                    "p50": 0.883375,
+                    "p90": 1.552708,
+                    "p99": 3.230125,
+                    "p999": 7.898333,
+                    "max": 64.75475
+                  },
+                  "response_bytes": 40146127255,
+                  "bytes_per_response": 62543.13751470256,
+                  "transfer_bytes_per_sec": 4012440624.0714164,
+                  "status_codes": {
+                    "200": 641895
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 17776640,
+                    "mean_memory_bytes": 16740451,
+                    "cpu_seconds": 53.243,
+                    "cpu_cores_used": 5.321419293833064,
+                    "requests_per_cpu_second": 12055.951017035102,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 64154.77034755694,
+              "rps_max": 64154.77034755694
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "detail",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.0045185,
+                  "requests": 787039,
+                  "successful_requests": 787039,
+                  "rps": 78668.35370437868,
+                  "latency_ms": {
+                    "mean": 0.8108890221894903,
+                    "min": 0.06933299999999999,
+                    "p50": 0.728417,
+                    "p90": 1.268209,
+                    "p99": 2.465208,
+                    "p999": 5.70025,
+                    "max": 35.842040999999995
+                  },
+                  "response_bytes": 29500471962,
+                  "bytes_per_response": 37482.85912388077,
+                  "transfer_bytes_per_sec": 2948714819.40885,
+                  "status_codes": {
+                    "200": 787039
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 18513920,
+                    "mean_memory_bytes": 17369038,
+                    "cpu_seconds": 53.076,
+                    "cpu_cores_used": 5.305202844094896,
+                    "requests_per_cpu_second": 14828.528901951919,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 78668.35370437868,
+              "rps_max": 78668.35370437868
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "orders",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.008450417,
+                  "requests": 156575,
+                  "successful_requests": 156575,
+                  "rps": 15644.279931091753,
+                  "latency_ms": {
+                    "mean": 4.085575792323061,
+                    "min": 0.37437499999999996,
+                    "p50": 3.727875,
+                    "p90": 6.271583,
+                    "p99": 13.227667,
+                    "p999": 27.774208,
+                    "max": 72.760959
+                  },
+                  "response_bytes": 53329601575,
+                  "bytes_per_response": 340601.0,
+                  "transfer_bytes_per_sec": 5328457388.809782,
+                  "status_codes": {
+                    "200": 156575
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 32882688,
+                    "mean_memory_bytes": 26481868,
+                    "cpu_seconds": 61.806,
+                    "cpu_cores_used": 6.175381545080995,
+                    "requests_per_cpu_second": 2533.330097401547,
+                    "samples": 40
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 15644.279931091753,
+              "rps_max": 15644.279931091753
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-list",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005426541,
+                  "requests": 1232133,
+                  "successful_requests": 1232133,
+                  "rps": 123146.47406095028,
+                  "latency_ms": {
+                    "mean": 0.5179204327949953,
+                    "min": 0.046583,
+                    "p50": 0.49925,
+                    "p90": 0.713792,
+                    "p99": 1.1964160000000001,
+                    "p999": 2.169292,
+                    "max": 15.841292
+                  },
+                  "response_bytes": 9207144873,
+                  "bytes_per_response": 7472.525184375388,
+                  "transfer_bytes_per_sec": 920215128.7874814,
+                  "status_codes": {
+                    "200": 1232133
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 17367040,
+                    "mean_memory_bytes": 14412725,
+                    "cpu_seconds": 40.7,
+                    "cpu_cores_used": 4.06779259567001,
+                    "requests_per_cpu_second": 30273.538083538082,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 123146.47406095028,
+              "rps_max": 123146.47406095028
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-detail",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005367084,
+                  "requests": 1274273,
+                  "successful_requests": 1274273,
+                  "rps": 127358.94538419717,
+                  "latency_ms": {
+                    "mean": 0.5007320108728631,
+                    "min": 0.043708000000000004,
+                    "p50": 0.49487499999999995,
+                    "p90": 0.6230829999999999,
+                    "p99": 0.913917,
+                    "p999": 1.850541,
+                    "max": 10.806
+                  },
+                  "response_bytes": 3343279314,
+                  "bytes_per_response": 2623.6758638062643,
+                  "transfer_bytes_per_sec": 334148591.04433835,
+                  "status_codes": {
+                    "200": 1274273
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 15843328,
+                    "mean_memory_bytes": 14848299,
+                    "cpu_seconds": 33.633,
+                    "cpu_cores_used": 3.361495856937017,
+                    "requests_per_cpu_second": 37887.580649956886,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 127358.94538419717,
+              "rps_max": 127358.94538419717
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-cart",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.006678208,
+                  "requests": 1295782,
+                  "successful_requests": 1295782,
+                  "rps": 129491.72273413031,
+                  "latency_ms": {
+                    "mean": 0.4923131255982568,
+                    "min": 0.037291,
+                    "p50": 0.48845900000000003,
+                    "p90": 0.602917,
+                    "p99": 0.884208,
+                    "p999": 1.879458,
+                    "max": 6.043833
+                  },
+                  "response_bytes": 152431658,
+                  "bytes_per_response": 117.63680773463437,
+                  "transfer_bytes_per_sec": 15232992.890501471,
+                  "status_codes": {
+                    "200": 1295782
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 14942208,
+                    "mean_memory_bytes": 13086020,
+                    "cpu_seconds": 31.415,
+                    "cpu_cores_used": 3.1394034410824534,
+                    "requests_per_cpu_second": 41247.23858029604,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 129491.72273413031,
+              "rps_max": 129491.72273413031
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        }
+      ],
+      "payload": [
+        {
+          "page": "home",
+          "path": "/",
+          "assets": [
+            {
+              "path": "/",
+              "category": "html",
+              "source": "document",
+              "sizes": {
+                "raw": 32492,
+                "gzip": 5131,
+                "brotli": 4234
+              }
+            },
+            {
+              "path": "/_topcoat/assets/topcoat-f8e40bad0d18978e.js",
+              "category": "js",
+              "source": "html",
+              "sizes": {
+                "raw": 48582,
+                "gzip": 15167,
+                "brotli": 13642
+              }
+            },
+            {
+              "path": "/_topcoat/assets/tailwind-40c882bf30777648.css",
+              "category": "css",
+              "source": "html",
+              "sizes": {
+                "raw": 32766,
+                "gzip": 6961,
+                "brotli": 5963
+              }
+            }
+          ],
+          "totals": {
+            "css": {
+              "raw": 32766,
+              "gzip": 6961,
+              "brotli": 5963
+            },
+            "html": {
+              "raw": 32492,
+              "gzip": 5131,
+              "brotli": 4234
+            },
+            "js": {
+              "raw": 48582,
+              "gzip": 15167,
+              "brotli": 13642
+            },
+            "other": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            },
+            "wasm": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            }
+          },
+          "total": {
+            "raw": 113840,
+            "gzip": 27259,
+            "brotli": 23839
+          },
+          "inline_script_bytes": 0,
+          "inline_style_bytes": 0,
+          "missing": []
+        },
+        {
+          "page": "detail",
+          "path": "/products/1",
+          "assets": [
+            {
+              "path": "/products/1",
+              "category": "html",
+              "source": "document",
+              "sizes": {
+                "raw": 40248,
+                "gzip": 6179,
+                "brotli": 4931
+              }
+            },
+            {
+              "path": "/_topcoat/assets/topcoat-f8e40bad0d18978e.js",
+              "category": "js",
+              "source": "html",
+              "sizes": {
+                "raw": 48582,
+                "gzip": 15167,
+                "brotli": 13642
+              }
+            },
+            {
+              "path": "/_topcoat/assets/tailwind-40c882bf30777648.css",
+              "category": "css",
+              "source": "html",
+              "sizes": {
+                "raw": 32766,
+                "gzip": 6961,
+                "brotli": 5963
+              }
+            }
+          ],
+          "totals": {
+            "css": {
+              "raw": 32766,
+              "gzip": 6961,
+              "brotli": 5963
+            },
+            "html": {
+              "raw": 40248,
+              "gzip": 6179,
+              "brotli": 4931
+            },
+            "js": {
+              "raw": 48582,
+              "gzip": 15167,
+              "brotli": 13642
+            },
+            "other": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            },
+            "wasm": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            }
+          },
+          "total": {
+            "raw": 121596,
+            "gzip": 28307,
+            "brotli": 24536
+          },
+          "inline_script_bytes": 0,
+          "inline_style_bytes": 0,
+          "missing": []
+        }
+      ]
+    },
+    {
+      "id": "axum-maud",
+      "name": "Axum + Maud",
+      "language": "Rust",
+      "kind": "rust",
+      "rendering": "ssr",
+      "description": "Axum on Tokio with Maud compile-time templates, tower-http compression and a small plain JS file for the two interactive pieces.",
+      "framework_version": "axum v0.8.9",
+      "status": "ok",
+      "error": null,
+      "build_secs": 0.180760416,
+      "artifact_bytes": 3621680,
+      "startup_ms": 619.619166,
+      "idle_memory_bytes": 7225344,
+      "cpu_affinity": null,
+      "scenarios": [
+        {
+          "id": "plaintext",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005465458,
+                  "requests": 1330178,
+                  "successful_requests": 1330178,
+                  "rps": 132945.13939243465,
+                  "latency_ms": {
+                    "mean": 0.4797475514134079,
+                    "min": 0.036542,
+                    "p50": 0.476083,
+                    "p90": 0.5568339999999999,
+                    "p99": 0.6873750000000001,
+                    "p999": 1.7522499999999999,
+                    "max": 44.763625000000005
+                  },
+                  "response_bytes": 2660356,
+                  "bytes_per_response": 2.0,
+                  "transfer_bytes_per_sec": 265890.2787848693,
+                  "status_codes": {
+                    "200": 1330178
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 12812288,
+                    "mean_memory_bytes": 10489356,
+                    "cpu_seconds": 24.796,
+                    "cpu_cores_used": 2.4782455253167694,
+                    "requests_per_cpu_second": 53644.86207452815,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 132945.13939243465,
+              "rps_max": 132945.13939243465
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "about",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.004919,
+                  "requests": 1267503,
+                  "successful_requests": 1267503,
+                  "rps": 126687.9821815649,
+                  "latency_ms": {
+                    "mean": 0.5034536256955604,
+                    "min": 0.044375,
+                    "p50": 0.5019170000000001,
+                    "p90": 0.5972500000000001,
+                    "p99": 0.768708,
+                    "p999": 1.706542,
+                    "max": 8.571667
+                  },
+                  "response_bytes": 11431609557,
+                  "bytes_per_response": 9019.0,
+                  "transfer_bytes_per_sec": 1142598911.295534,
+                  "status_codes": {
+                    "200": 1267503
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 12369920,
+                    "mean_memory_bytes": 11479589,
+                    "cpu_seconds": 28.572,
+                    "cpu_cores_used": 2.855795234324236,
+                    "requests_per_cpu_second": 44361.71776564469,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 126687.9821815649,
+              "rps_max": 126687.9821815649
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "home",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.007197708,
+                  "requests": 1040658,
+                  "successful_requests": 1040658,
+                  "rps": 103990.95035047349,
+                  "latency_ms": {
+                    "mean": 0.6135317843451135,
+                    "min": 0.051584,
+                    "p50": 0.602,
+                    "p90": 0.800625,
+                    "p99": 1.2399170000000002,
+                    "p999": 2.438208,
+                    "max": 29.916874999999997
+                  },
+                  "response_bytes": 31730703078,
+                  "bytes_per_response": 30491.0,
+                  "transfer_bytes_per_sec": 3170788067.136287,
+                  "status_codes": {
+                    "200": 1040658
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 14123008,
+                    "mean_memory_bytes": 13246663,
+                    "cpu_seconds": 41.143,
+                    "cpu_cores_used": 4.111340776959895,
+                    "requests_per_cpu_second": 25293.68300804511,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 103990.95035047349,
+              "rps_max": 103990.95035047349
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "listing",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005992167,
+                  "requests": 752075,
+                  "successful_requests": 752075,
+                  "rps": 75162.46139791726,
+                  "latency_ms": {
+                    "mean": 0.8487172452747455,
+                    "min": 0.079833,
+                    "p50": 0.74425,
+                    "p90": 1.348125,
+                    "p99": 2.848542,
+                    "p999": 7.134333,
+                    "max": 45.581125
+                  },
+                  "response_bytes": 45522915610,
+                  "bytes_per_response": 60529.75515739786,
+                  "transfer_bytes_per_sec": 4549565385.4433,
+                  "status_codes": {
+                    "200": 752075
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 17563648,
+                    "mean_memory_bytes": 16859136,
+                    "cpu_seconds": 49.443,
+                    "cpu_cores_used": 4.941339067110625,
+                    "requests_per_cpu_second": 15210.949982808486,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 75162.46139791726,
+              "rps_max": 75162.46139791726
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "detail",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.006403333,
+                  "requests": 966792,
+                  "successful_requests": 966792,
+                  "rps": 96617.33270451213,
+                  "latency_ms": {
+                    "mean": 0.6599158946029834,
+                    "min": 0.05450000000000001,
+                    "p50": 0.570125,
+                    "p90": 1.073542,
+                    "p99": 2.356375,
+                    "p999": 5.401042,
+                    "max": 38.391166999999996
+                  },
+                  "response_bytes": 30862423617,
+                  "bytes_per_response": 31922.506202988854,
+                  "transfer_bytes_per_sec": 3084267402.576026,
+                  "status_codes": {
+                    "200": 966792
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 19513344,
+                    "mean_memory_bytes": 18707331,
+                    "cpu_seconds": 43.225,
+                    "cpu_cores_used": 4.31973393051715,
+                    "requests_per_cpu_second": 22366.5008675535,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 96617.33270451213,
+              "rps_max": 96617.33270451213
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "orders",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.006512625,
+                  "requests": 162182,
+                  "successful_requests": 162182,
+                  "rps": 16207.644568878963,
+                  "latency_ms": {
+                    "mean": 3.943559678731283,
+                    "min": 0.340291,
+                    "p50": 3.5200829999999996,
+                    "p90": 6.069167,
+                    "p99": 14.2325,
+                    "p999": 30.77525,
+                    "max": 78.32141700000001
+                  },
+                  "response_bytes": 54911743742,
+                  "bytes_per_response": 338581.0,
+                  "transfer_bytes_per_sec": 5487600505.775608,
+                  "status_codes": {
+                    "200": 162182
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 36929536,
+                    "mean_memory_bytes": 27256012,
+                    "cpu_seconds": 59.48,
+                    "cpu_cores_used": 5.944128811809699,
+                    "requests_per_cpu_second": 2726.6644250168124,
+                    "samples": 40
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 16207.644568878963,
+              "rps_max": 16207.644568878963
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-list",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005637666,
+                  "requests": 1223667,
+                  "successful_requests": 1223667,
+                  "rps": 122297.75261182239,
+                  "latency_ms": {
+                    "mean": 0.5214312635529348,
+                    "min": 0.039458,
+                    "p50": 0.48312499999999997,
+                    "p90": 0.772667,
+                    "p99": 1.398208,
+                    "p999": 3.0227079999999997,
+                    "max": 44.465584
+                  },
+                  "response_bytes": 9143755546,
+                  "bytes_per_response": 7472.4214561641365,
+                  "transfer_bytes_per_sec": 913860350.6572351,
+                  "status_codes": {
+                    "200": 1223667
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 17563648,
+                    "mean_memory_bytes": 12912989,
+                    "cpu_seconds": 39.614,
+                    "cpu_cores_used": 3.9591679533441138,
+                    "requests_per_cpu_second": 30889.761195536932,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 122297.75261182239,
+              "rps_max": 122297.75261182239
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-detail",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.004223167,
+                  "requests": 1322110,
+                  "successful_requests": 1322110,
+                  "rps": 132155.18865683858,
+                  "latency_ms": {
+                    "mean": 0.4825561521976044,
+                    "min": 0.034625,
+                    "p50": 0.4795,
+                    "p90": 0.6032500000000001,
+                    "p99": 0.923292,
+                    "p999": 1.893,
+                    "max": 15.983457999999999
+                  },
+                  "response_bytes": 3468566570,
+                  "bytes_per_response": 2623.5083086883847,
+                  "transfer_bytes_per_sec": 346710235.4774969,
+                  "status_codes": {
+                    "200": 1322110
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 13451264,
+                    "mean_memory_bytes": 12439052,
+                    "cpu_seconds": 31.249,
+                    "cpu_cores_used": 3.123580859639174,
+                    "requests_per_cpu_second": 42308.87388396429,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 132155.18865683858,
+              "rps_max": 132155.18865683858
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-cart",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.006391667,
+                  "requests": 1355660,
+                  "successful_requests": 1355660,
+                  "rps": 135479.406075101,
+                  "latency_ms": {
+                    "mean": 0.47049796992607534,
+                    "min": 0.037709,
+                    "p50": 0.46758299999999997,
+                    "p90": 0.582667,
+                    "p99": 0.875,
+                    "p999": 1.864708,
+                    "max": 10.599083
+                  },
+                  "response_bytes": 159486089,
+                  "bytes_per_response": 117.64460779251435,
+                  "transfer_bytes_per_sec": 15938421.591668043,
+                  "status_codes": {
+                    "200": 1355660
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 12124160,
+                    "mean_memory_bytes": 10559288,
+                    "cpu_seconds": 28.86,
+                    "cpu_cores_used": 2.884156543180012,
+                    "requests_per_cpu_second": 46973.66597366597,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 135479.406075101,
+              "rps_max": 135479.406075101
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        }
+      ],
+      "payload": [
+        {
+          "page": "home",
+          "path": "/",
+          "assets": [
+            {
+              "path": "/",
+              "category": "html",
+              "source": "document",
+              "sizes": {
+                "raw": 30491,
+                "gzip": 4673,
+                "brotli": 3817
+              }
+            },
+            {
+              "path": "/assets/app-221e583b3c2e7825.js",
+              "category": "js",
+              "source": "html",
+              "sizes": {
+                "raw": 1925,
+                "gzip": 815,
+                "brotli": 666
+              }
+            },
+            {
+              "path": "/assets/app-8239d868216bd329.css",
+              "category": "css",
+              "source": "html",
+              "sizes": {
+                "raw": 32744,
+                "gzip": 6952,
+                "brotli": 5954
+              }
+            }
+          ],
+          "totals": {
+            "css": {
+              "raw": 32744,
+              "gzip": 6952,
+              "brotli": 5954
+            },
+            "html": {
+              "raw": 30491,
+              "gzip": 4673,
+              "brotli": 3817
+            },
+            "js": {
+              "raw": 1925,
+              "gzip": 815,
+              "brotli": 666
+            },
+            "other": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            },
+            "wasm": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            }
+          },
+          "total": {
+            "raw": 65160,
+            "gzip": 12440,
+            "brotli": 10437
+          },
+          "inline_script_bytes": 0,
+          "inline_style_bytes": 0,
+          "missing": []
+        },
+        {
+          "page": "detail",
+          "path": "/products/1",
+          "assets": [
+            {
+              "path": "/products/1",
+              "category": "html",
+              "source": "document",
+              "sizes": {
+                "raw": 34341,
+                "gzip": 5267,
+                "brotli": 4225
+              }
+            },
+            {
+              "path": "/assets/app-221e583b3c2e7825.js",
+              "category": "js",
+              "source": "html",
+              "sizes": {
+                "raw": 1925,
+                "gzip": 815,
+                "brotli": 666
+              }
+            },
+            {
+              "path": "/assets/app-8239d868216bd329.css",
+              "category": "css",
+              "source": "html",
+              "sizes": {
+                "raw": 32744,
+                "gzip": 6952,
+                "brotli": 5954
+              }
+            }
+          ],
+          "totals": {
+            "css": {
+              "raw": 32744,
+              "gzip": 6952,
+              "brotli": 5954
+            },
+            "html": {
+              "raw": 34341,
+              "gzip": 5267,
+              "brotli": 4225
+            },
+            "js": {
+              "raw": 1925,
+              "gzip": 815,
+              "brotli": 666
+            },
+            "other": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            },
+            "wasm": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            }
+          },
+          "total": {
+            "raw": 69010,
+            "gzip": 13034,
+            "brotli": 10845
+          },
+          "inline_script_bytes": 0,
+          "inline_style_bytes": 0,
+          "missing": []
+        }
+      ]
+    },
+    {
+      "id": "netcode-http",
+      "name": "netcode-http",
+      "language": "Zig",
+      "kind": "zig",
+      "rendering": "ssr",
+      "description": "netcode-http's router on quic-zig's HTTP/1.1 server, one event loop per core, markup as compile-time checked format strings and a small plain JS file for the two interactive pieces.",
+      "framework_version": "netcode-http 1fd8e15, zig 0.17.1",
+      "status": "ok",
+      "error": null,
+      "build_secs": 27.509697,
+      "artifact_bytes": 2786848,
+      "startup_ms": 581.336583,
+      "idle_memory_bytes": 4390912,
+      "cpu_affinity": null,
+      "scenarios": [
+        {
+          "id": "plaintext",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.006544291,
+                  "requests": 1456898,
+                  "successful_requests": 1456898,
+                  "rps": 145594.51871015556,
+                  "latency_ms": {
+                    "mean": 0.4380559699450555,
+                    "min": 0.059208,
+                    "p50": 0.432042,
+                    "p90": 0.490958,
+                    "p99": 0.586667,
+                    "p999": 1.010375,
+                    "max": 5.4035
+                  },
+                  "response_bytes": 2913796,
+                  "bytes_per_response": 2.0,
+                  "transfer_bytes_per_sec": 291189.0374203111,
+                  "status_codes": {
+                    "200": 1456898
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 2736128,
+                    "mean_memory_bytes": 2529929,
+                    "cpu_seconds": 18.294,
+                    "cpu_cores_used": 1.8282035703828174,
+                    "requests_per_cpu_second": 79638.02339564884,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 145594.51871015556,
+              "rps_max": 145594.51871015556
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "about",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.004163208,
+                  "requests": 1352378,
+                  "successful_requests": 1352378,
+                  "rps": 135181.5211209817,
+                  "latency_ms": {
+                    "mean": 0.4718977425342787,
+                    "min": 0.052584,
+                    "p50": 0.468333,
+                    "p90": 0.531667,
+                    "p99": 0.610125,
+                    "p999": 0.819166,
+                    "max": 5.159709
+                  },
+                  "response_bytes": 12197097182,
+                  "bytes_per_response": 9019.0,
+                  "transfer_bytes_per_sec": 1219202138.990134,
+                  "status_codes": {
+                    "200": 1352378
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 3981312,
+                    "mean_memory_bytes": 3713573,
+                    "cpu_seconds": 20.489,
+                    "cpu_cores_used": 2.0480473552866094,
+                    "requests_per_cpu_second": 66005.07589438235,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 135181.5211209817,
+              "rps_max": 135181.5211209817
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "home",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.006364958,
+                  "requests": 1091164,
+                  "successful_requests": 1091164,
+                  "rps": 109046.99204755909,
+                  "latency_ms": {
+                    "mean": 0.5851118941598226,
+                    "min": 0.067375,
+                    "p50": 0.5824590000000001,
+                    "p90": 0.663167,
+                    "p99": 0.77475,
+                    "p999": 1.3446669999999998,
+                    "max": 12.703292
+                  },
+                  "response_bytes": 33270681524,
+                  "bytes_per_response": 30491.0,
+                  "transfer_bytes_per_sec": 3324951834.5221243,
+                  "status_codes": {
+                    "200": 1091164
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 6144000,
+                    "mean_memory_bytes": 5988951,
+                    "cpu_seconds": 23.1,
+                    "cpu_cores_used": 2.3085306299498654,
+                    "requests_per_cpu_second": 47236.53679653679,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 109046.99204755909,
+              "rps_max": 109046.99204755909
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "listing",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.004868125,
+                  "requests": 912166,
+                  "successful_requests": 912166,
+                  "rps": 91172.21622548874,
+                  "latency_ms": {
+                    "mean": 0.6996874575724077,
+                    "min": 0.053666,
+                    "p50": 0.688666,
+                    "p90": 0.8286250000000001,
+                    "p99": 1.1732500000000001,
+                    "p999": 2.786459,
+                    "max": 11.654834
+                  },
+                  "response_bytes": 55213466516,
+                  "bytes_per_response": 60530.06417253,
+                  "transfer_bytes_per_sec": 5518660098.880613,
+                  "status_codes": {
+                    "200": 912166
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 8060928,
+                    "mean_memory_bytes": 7541035,
+                    "cpu_seconds": 27.801,
+                    "cpu_cores_used": 2.7787472710940904,
+                    "requests_per_cpu_second": 32810.54638322363,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 91172.21622548874,
+              "rps_max": 91172.21622548874
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "detail",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005335708,
+                  "requests": 1089892,
+                  "successful_requests": 1089892,
+                  "rps": 108931.07755780262,
+                  "latency_ms": {
+                    "mean": 0.585250971710028,
+                    "min": 0.042249999999999996,
+                    "p50": 0.569375,
+                    "p90": 0.705041,
+                    "p99": 1.13025,
+                    "p999": 2.838333,
+                    "max": 22.764208
+                  },
+                  "response_bytes": 34792042640,
+                  "bytes_per_response": 31922.46813445736,
+                  "transfer_bytes_per_sec": 3477348852.191057,
+                  "status_codes": {
+                    "200": 1089892
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 7553024,
+                    "mean_memory_bytes": 7293277,
+                    "cpu_seconds": 26.164,
+                    "cpu_cores_used": 2.6150047098449645,
+                    "requests_per_cpu_second": 41656.16878153187,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 108931.07755780262,
+              "rps_max": 108931.07755780262
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "orders",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.004070041,
+                  "requests": 267332,
+                  "successful_requests": 267332,
+                  "rps": 26722.323904609297,
+                  "latency_ms": {
+                    "mean": 2.3909926402413912,
+                    "min": 0.204375,
+                    "p50": 1.947125,
+                    "p90": 3.747083,
+                    "p99": 10.912833000000001,
+                    "p999": 35.212958,
+                    "max": 101.027291
+                  },
+                  "response_bytes": 90513535892,
+                  "bytes_per_response": 338581.0,
+                  "transfer_bytes_per_sec": 9047671149.94652,
+                  "status_codes": {
+                    "200": 267332
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 29818880,
+                    "mean_memory_bytes": 28717465,
+                    "cpu_seconds": 43.711,
+                    "cpu_cores_used": 4.369321668166837,
+                    "requests_per_cpu_second": 6115.897600146416,
+                    "samples": 40
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 26722.323904609297,
+              "rps_max": 26722.323904609297
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-list",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.005990167,
+                  "requests": 1324959,
+                  "successful_requests": 1324959,
+                  "rps": 132416.58025706912,
+                  "latency_ms": {
+                    "mean": 0.4816990164925849,
+                    "min": 0.065125,
+                    "p50": 0.477125,
+                    "p90": 0.5587920000000001,
+                    "p99": 0.646917,
+                    "p999": 0.9885829999999999,
+                    "max": 4.256
+                  },
+                  "response_bytes": 9891465008,
+                  "bytes_per_response": 7465.487617352688,
+                  "transfer_bytes_per_sec": 988554340.2413379,
+                  "status_codes": {
+                    "200": 1324959
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 9420800,
+                    "mean_memory_bytes": 9157457,
+                    "cpu_seconds": 26.925,
+                    "cpu_cores_used": 2.690888113082432,
+                    "requests_per_cpu_second": 49209.24791086351,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 132416.58025706912,
+              "rps_max": 132416.58025706912
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-detail",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.004050291,
+                  "requests": 1350092,
+                  "successful_requests": 1350092,
+                  "rps": 134954.53948433173,
+                  "latency_ms": {
+                    "mean": 0.4726162803557072,
+                    "min": 0.050667000000000004,
+                    "p50": 0.46758299999999997,
+                    "p90": 0.542916,
+                    "p99": 0.653584,
+                    "p999": 1.390375,
+                    "max": 6.271458
+                  },
+                  "response_bytes": 3541491837,
+                  "bytes_per_response": 2623.148523952442,
+                  "transfer_bytes_per_sec": 354005801.04900634,
+                  "status_codes": {
+                    "200": 1350092
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 9502720,
+                    "mean_memory_bytes": 6013727,
+                    "cpu_seconds": 23.204,
+                    "cpu_cores_used": 2.319460550980551,
+                    "requests_per_cpu_second": 58183.589036373036,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 134954.53948433173,
+              "rps_max": 134954.53948433173
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        },
+        {
+          "id": "api-cart",
+          "throughput": [
+            {
+              "connections": 64,
+              "valid": true,
+              "warmup_problems": [],
+              "runs": [
+                {
+                  "valid": true,
+                  "exceeded_thread_limit": false,
+                  "problems": [],
+                  "duration_secs": 10.004569791,
+                  "requests": 1415971,
+                  "successful_requests": 1415971,
+                  "rps": 141532.42264088074,
+                  "latency_ms": {
+                    "mean": 0.4505414285631478,
+                    "min": 0.05466699999999999,
+                    "p50": 0.446625,
+                    "p90": 0.5109589999999999,
+                    "p99": 0.5874590000000001,
+                    "p999": 0.8145840000000001,
+                    "max": 4.38725
+                  },
+                  "response_bytes": 166575545,
+                  "bytes_per_response": 117.64050605556187,
+                  "transfer_bytes_per_sec": 16649945.822742874,
+                  "status_codes": {
+                    "200": 1415971
+                  },
+                  "errors": {},
+                  "error_count": 0,
+                  "resources": {
+                    "peak_memory_bytes": 4407296,
+                    "mean_memory_bytes": 4399303,
+                    "cpu_seconds": 20.937,
+                    "cpu_cores_used": 2.092743659885775,
+                    "requests_per_cpu_second": 67630.0807183455,
+                    "samples": 41
+                  }
+                }
+              ],
+              "exceeded_thread_limit": false,
+              "median_index": 0,
+              "rps_min": 141532.42264088074,
+              "rps_max": 141532.42264088074
+            }
+          ],
+          "latency": null,
+          "content_encoding": null
+        }
+      ],
+      "payload": [
+        {
+          "page": "home",
+          "path": "/",
+          "assets": [
+            {
+              "path": "/",
+              "category": "html",
+              "source": "document",
+              "sizes": {
+                "raw": 30491,
+                "gzip": 4671,
+                "brotli": 3815
+              }
+            },
+            {
+              "path": "/assets/app-25782e3c3b581e22.js",
+              "category": "js",
+              "source": "html",
+              "sizes": {
+                "raw": 1925,
+                "gzip": 815,
+                "brotli": 666
+              }
+            },
+            {
+              "path": "/assets/app-2d0d80aaace94014.css",
+              "category": "css",
+              "source": "html",
+              "sizes": {
+                "raw": 32708,
+                "gzip": 6943,
+                "brotli": 5947
+              }
+            }
+          ],
+          "totals": {
+            "css": {
+              "raw": 32708,
+              "gzip": 6943,
+              "brotli": 5947
+            },
+            "html": {
+              "raw": 30491,
+              "gzip": 4671,
+              "brotli": 3815
+            },
+            "js": {
+              "raw": 1925,
+              "gzip": 815,
+              "brotli": 666
+            },
+            "other": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            },
+            "wasm": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            }
+          },
+          "total": {
+            "raw": 65124,
+            "gzip": 12429,
+            "brotli": 10428
+          },
+          "inline_script_bytes": 0,
+          "inline_style_bytes": 0,
+          "missing": []
+        },
+        {
+          "page": "detail",
+          "path": "/products/1",
+          "assets": [
+            {
+              "path": "/products/1",
+              "category": "html",
+              "source": "document",
+              "sizes": {
+                "raw": 34341,
+                "gzip": 5265,
+                "brotli": 4228
+              }
+            },
+            {
+              "path": "/assets/app-25782e3c3b581e22.js",
+              "category": "js",
+              "source": "html",
+              "sizes": {
+                "raw": 1925,
+                "gzip": 815,
+                "brotli": 666
+              }
+            },
+            {
+              "path": "/assets/app-2d0d80aaace94014.css",
+              "category": "css",
+              "source": "html",
+              "sizes": {
+                "raw": 32708,
+                "gzip": 6943,
+                "brotli": 5947
+              }
+            }
+          ],
+          "totals": {
+            "css": {
+              "raw": 32708,
+              "gzip": 6943,
+              "brotli": 5947
+            },
+            "html": {
+              "raw": 34341,
+              "gzip": 5265,
+              "brotli": 4228
+            },
+            "js": {
+              "raw": 1925,
+              "gzip": 815,
+              "brotli": 666
+            },
+            "other": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            },
+            "wasm": {
+              "raw": 0,
+              "gzip": 0,
+              "brotli": 0
+            }
+          },
+          "total": {
+            "raw": 68974,
+            "gzip": 13023,
+            "brotli": 10841
+          },
+          "inline_script_bytes": 0,
+          "inline_style_bytes": 0,
+          "missing": []
+        }
+      ]
+    }
+  ]
+}
