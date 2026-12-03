@@ -28,7 +28,8 @@ const Ticker = struct {
         var done = nowMs();
         var buf: [20]u8 = undefined;
         while (true) {
-            quic.sys.sleepNs(std.time.ns_per_ms);
+            // To the next millisecond's start, so a late wake isn't carried on.
+            quic.sys.sleepNs(@intCast(std.time.ns_per_ms - @mod(quic.sys.nanoTimestamp(), std.time.ns_per_ms)));
             const now = nowMs();
             while (done < now) {
                 done += 1;

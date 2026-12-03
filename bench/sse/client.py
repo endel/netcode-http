@@ -52,6 +52,13 @@ def threads(pid):
     if sys.platform == "darwin": return len(subprocess.check_output(["ps", "-M", "-p", str(pid)]).decode().splitlines()) - 1
     return len(os.listdir(f"/proc/{pid}/task"))
 
+def mem(pid):
+    """MiB the process answers for. On macOS RSS leaves out what was compressed
+    under pressure, so a bigger server can read smaller: the footprint counts it."""
+    if sys.platform != "darwin": return int(ps(pid, "rss")) / 1024
+    v = subprocess.check_output(["top", "-l", "1", "-pid", str(pid), "-stats", "mem"]).decode().split()[-1].rstrip("+-")
+    return float(v[:-1]) * {"K": 1 / 1024, "M": 1, "G": 1024}[v[-1]]
+
 def main():
     name, exe, conns = sys.argv[1], sys.argv[2], int(sys.argv[3]); secs = float(sys.argv[4]) if len(sys.argv) > 4 else 8
     time.sleep(float(os.environ.get("COOL", "0")))  # the last server's ports, out of TIME_WAIT
@@ -62,13 +69,13 @@ def main():
         for _ in range(300):
             try: socket.create_connection(("127.0.0.1", port), 0.2).close(); break
             except OSError: time.sleep(0.02)
-        idle = int(ps(srv.pid, "rss")) / 1024
+        idle = mem(srv.pid)
         out = mp.Queue(); warm = 2 + conns / 1000
         ws = [mp.Process(target=worker, args=(port, conns // PROCS, warm, secs, out)) for _ in range(PROCS)]
         for w in ws: w.start()
         time.sleep(warm + conns / 5000 + 0.5); c0 = cpu(srv.pid); t0 = time.time()
         time.sleep(secs - 1.5); cores = (cpu(srv.pid) - c0) / (time.time() - t0)
-        rss = int(ps(srv.pid, "rss")) / 1024; thr = threads(srv.pid)
+        rss = int(ps(srv.pid, "rss")) / 1024; foot = mem(srv.pid); thr = threads(srv.pid)
         rs = [out.get() for _ in ws]
         for w in ws: w.join()
     finally:
@@ -76,8 +83,8 @@ def main():
     gaps = sorted(g for r in rs for g in r["gaps"]); ev = sum(r["events"] for r in rs)
     q = lambda p: gaps[min(len(gaps) - 1, int(len(gaps) * p))] * 1e3 if gaps else float("nan")
     row = dict(name=name, conns=conns, open=sum(r["open"] for r in rs), lost=sum(r["lost"] for r in rs), failed=sum(r["failed"] for r in rs),
-               events_s=ev / secs, ideal=conns * 1000 / TICK_MS, gap_p50=q(0.5), gap_p99=q(0.99), gap_max=q(1.0), cores=cores, rss=rss, idle=idle, threads=thr)
-    print(f"{name:<9} conns {conns:>6} open {row['open']:>6} lost {row['lost']:>4} | {row['events_s']:>8.0f} ev/s of {row['ideal']:>7.0f} | gap p50 {row['gap_p50']:>6.1f} p99 {row['gap_p99']:>6.1f} max {row['gap_max']:>7.1f} ms | cores {cores:>5.2f} rss {rss:>6.0f} MiB threads {thr}", flush=True)
+               events_s=ev / secs, ideal=conns * 1000 / TICK_MS, gap_p50=q(0.5), gap_p99=q(0.99), gap_max=q(1.0), cores=cores, rss=rss, mem=foot, idle=idle, threads=thr)
+    print(f"{name:<9} conns {conns:>6} open {row['open']:>6} lost {row['lost']:>4} | {row['events_s']:>8.0f} ev/s of {row['ideal']:>7.0f} | gap p50 {row['gap_p50']:>6.1f} p99 {row['gap_p99']:>6.1f} max {row['gap_max']:>7.1f} ms | cores {cores:>5.2f} mem {foot:>5.0f} rss {rss:>5.0f} MiB threads {thr}", flush=True)
     if os.environ.get("OUT"): open(os.environ["OUT"], "a").write(json.dumps(row) + "\n")
 
 if __name__ == "__main__": main()
