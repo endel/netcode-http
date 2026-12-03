@@ -294,6 +294,32 @@ It does not start the next group, even with time to spare.
     a second, p99 48 ms. Against Axum's 19, what is left is the arenas'
     budget (8 MiB a worker, the price of no mmap a request) and one
     buffer a connection for what the kernel didn't take at once.
+- 2026-12-02, exploring with the Mac near idle (load 3 to 13, said
+  each time).
+  - Linux in the 8-CPU VM, after the one send: the pool level with
+    libxev on empty handlers (485k and 456k a listener each, 472k and
+    456k the queue, at four and eight threads), where the queue was 15
+    to 20% behind before. The queue's cost is CPU, 139k to 153k
+    requests a CPU-second against 150k to 181k. Heavy handlers at four
+    threads: p99 0.99 ms against 2.24. So nothing in throughput speaks
+    against `shared` as Linux's default any more; a machine of real
+    cores is still to say so.
+  - Several events a wait: the prototypes measured it (`linux-shared.txt`,
+    `shared.txt`): 9% at four threads on empty handlers, and heavy
+    handlers' p99 from 2.2 ms to 5.7 at ten. Not taken.
+  - The Mac's ceiling of about 137k is the machine's loopback, not oha:
+    two and four generators at once give the same total.
+  - With two generators, Axum passed the app on 32 KiB pages (103k
+    against 93k) while the app did 104k with three threads. Not parking
+    as such (off: 84k), not wake latency to be spun away (a worker
+    polling up to 200 us before sleeping changed nothing): too many
+    awake. `busy_percent` 60 kept about five for three cores of work.
+    At 85 (macOS only, quic-zig `every-core`): `/products/1` 90k to 95k
+    and 101k at 95, `/health` 127k to 139k, the listing 82k to 87k,
+    fewer cores each time; the responder on empty handlers 133k to 142k
+    and 62k to 84k a CPU-second, heavy handlers unchanged. In the VM 85
+    is 2 to 5% worse on empty handlers and in the heavy p99, so Linux
+    stays at 60.
 
 ## Where the code is now
 
