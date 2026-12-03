@@ -259,6 +259,15 @@ It does not start the next group, even with time to spare.
     dealing at four threads (45k against 54k a CPU-second). Without
     parking, ten threads on empty handlers spend 3.65 cores for 96k;
     with it, 2.54 for 109k.
+- 2026-12-02, whether parking holds the HTML pages back on the Mac: no.
+  `/products/1` at 64 connections, four interleaved rounds, load 6 to
+  12: Axum 90k on 3.9 cores, the queue 92k on 2.65, loops 90k on 2.5,
+  the queue with every worker awake 87k on 3.05, `busy_percent` 40 and
+  25 no better (86k, 85k). 256 connections give the same 84 to 89k for
+  all, 16 give 71 to 79k. So about 90k of a 32 KiB page is what this
+  machine's loopback and oha carry, and the 7% behind Axum in the
+  Topcoat run was the order of its runs. The lead that is there is in
+  cores, and in p99 (1.05 ms against 2.46).
 
 ## Where the code is now
 
