@@ -1,0 +1,14 @@
+load averages: 4,42 5,55 5,41
+netcode   conns   1000 open   1000 lost    0 |    10000 ev/s of   10000 | gap p50  100.0 p99  101.0 max   101.2 ms | cores  0.07 rss     10 MiB threads 12
+axum      conns   1000 open   1000 lost    0 |     9999 ev/s of   10000 | gap p50  100.0 p99  101.1 max   101.9 ms | cores  0.13 rss     33 MiB threads 11
+topcoat   conns   1000 open   1000 lost    0 |    10000 ev/s of   10000 | gap p50  100.0 p99  101.2 max   104.2 ms | cores  0.13 rss     38 MiB threads 11
+netcode   conns   4000 open   4000 lost    0 |    40000 ev/s of   40000 | gap p50  100.0 p99  101.0 max   102.7 ms | cores  0.20 rss     28 MiB threads 12
+axum      conns   4000 open   4000 lost    0 |    40004 ev/s of   40000 | gap p50  100.0 p99  101.3 max   103.0 ms | cores  0.46 rss    121 MiB threads 11
+topcoat   conns   4000 open   4000 lost    0 |    40006 ev/s of   40000 | gap p50  100.0 p99  101.4 max   103.4 ms | cores  0.48 rss    125 MiB threads 11
+netcode   conns   8000 open   8000 lost    0 |    79962 ev/s of   80000 | gap p50  100.0 p99  102.5 max   107.0 ms | cores  0.41 rss     48 MiB threads 12
+axum      conns   8000 open   8000 lost    0 |    79967 ev/s of   80000 | gap p50  100.0 p99  102.4 max   105.7 ms | cores  0.99 rss     28 MiB threads 11
+topcoat   conns   8000 open   8000 lost    0 |    79990 ev/s of   80000 | gap p50  100.0 p99  102.3 max   104.7 ms | cores  1.02 rss     89 MiB threads 11
+netcode   conns  12000 open  12000 lost    0 |   119922 ev/s of  120000 | gap p50  100.0 p99  102.8 max   107.0 ms | cores  0.83 rss     68 MiB threads 12
+axum      conns  12000 open  12000 lost    0 |   119808 ev/s of  120000 | gap p50  100.0 p99  103.4 max   134.6 ms | cores  1.53 rss     35 MiB threads 11
+topcoat   conns  12000 open  12000 lost    0 |   120006 ev/s of  120000 | gap p50  100.0 p99  103.9 max   111.9 ms | cores  1.58 rss    123 MiB threads 11
+load averages: 6,33 4,11 4,36

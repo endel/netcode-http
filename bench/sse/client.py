@@ -27,9 +27,12 @@ async def hold(port, conns, warm, secs, out):
     stats = {"open": 0, "lost": 0, "events": 0, "gaps": [], "on": False}
     loop = asyncio.get_running_loop(); failed = 0
     for i in range(conns):
-        try: await loop.create_connection(lambda: Stream(stats), "127.0.0.1", port)
-        except OSError: failed += 1
-        if i % 200 == 199: await asyncio.sleep(0.02)
+        # A full listen queue refuses: come back, so the count held is the count asked.
+        for attempt in range(50):
+            try: await loop.create_connection(lambda: Stream(stats), "127.0.0.1", port); break
+            except OSError: await asyncio.sleep(0.02)
+        else: failed += 1
+        if i % 100 == 99: await asyncio.sleep(0.02)
     await asyncio.sleep(warm)
     stats["on"] = True; await asyncio.sleep(secs); stats["on"] = False
     out.put({"open": stats["open"], "lost": stats["lost"], "failed": failed, "events": stats["events"], "gaps": stats["gaps"][:: max(1, len(stats["gaps"]) // 200000)]})
@@ -51,6 +54,7 @@ def threads(pid):
 
 def main():
     name, exe, conns = sys.argv[1], sys.argv[2], int(sys.argv[3]); secs = float(sys.argv[4]) if len(sys.argv) > 4 else 8
+    time.sleep(float(os.environ.get("COOL", "0")))  # the last server's ports, out of TIME_WAIT
     port = 19000 + os.getpid() % 500
     resource.setrlimit(resource.RLIMIT_NOFILE, (20000, 20000))
     srv = subprocess.Popen([exe], env={**os.environ, "PORT": str(port), "TICK_MS": str(TICK_MS), "HOST": "127.0.0.1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -59,10 +63,10 @@ def main():
             try: socket.create_connection(("127.0.0.1", port), 0.2).close(); break
             except OSError: time.sleep(0.02)
         idle = int(ps(srv.pid, "rss")) / 1024
-        out = mp.Queue(); warm = 2 + conns / 2000
+        out = mp.Queue(); warm = 2 + conns / 1000
         ws = [mp.Process(target=worker, args=(port, conns // PROCS, warm, secs, out)) for _ in range(PROCS)]
         for w in ws: w.start()
-        time.sleep(warm + conns / 20000 + 0.5); c0 = cpu(srv.pid); t0 = time.time()
+        time.sleep(warm + conns / 5000 + 0.5); c0 = cpu(srv.pid); t0 = time.time()
         time.sleep(secs - 1.5); cores = (cpu(srv.pid) - c0) / (time.time() - t0)
         rss = int(ps(srv.pid, "rss")) / 1024; thr = threads(srv.pid)
         rs = [out.get() for _ in ws]

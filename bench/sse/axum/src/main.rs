@@ -14,9 +14,11 @@ fn env(name: &str, default: u64) -> u64 {
 
 async fn ticks() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let every = Duration::from_millis(env("TICK_MS", 100));
-    Sse::new(stream::unfold(0u64, move |tick| async move {
-        tokio::time::sleep(every).await;
-        Some((Ok(Event::default().event("tick").data(tick.to_string())), tick + 1))
+    // An interval, not a sleep after each: no drift, as the others'.
+    let start = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    Sse::new(stream::unfold((start, 0u64), |(mut every, tick)| async move {
+        every.tick().await;
+        Some((Ok(Event::default().event("tick").data(tick.to_string())), (every, tick + 1)))
     }))
 }
 
