@@ -170,11 +170,14 @@ pub const BodyReader = struct {
     }
 };
 
+/// The feed this thread is inside a `post` of, if any.
+threadlocal var delivering: ?*Feed = null;
+
 /// An answer that outlives its handler (`Context.feed`): the handler, on
 /// the loop, hands it to the app, and any thread writes to it from then
 /// on, a server-sent event to each of a game's watchers say, with no task
-/// held per client. Each `send` is copied and written on the client's
-/// loop. A client that is `behind_mark` behind is cut off rather than
+/// held per client. Each `send` is copied, and written from the sending
+/// thread where the transport can, on the client's loop otherwise. A client that is `behind_mark` behind is cut off rather than
 /// waited for, as is one whose write fails; `send` is false from then on,
 /// and once the client has left. `release` it exactly once.
 pub const Feed = struct {
@@ -250,16 +253,26 @@ pub const Feed = struct {
         if (finish) self.closed = true;
         _ = self.refs.fetchAdd(1, .monotonic);
         self.mailbox.expect(); // off the loop: it is watched while this is open
-        self.mailbox.post(&m.post);
+        // Written from here where the transport can, with no thread woken.
+        // That may end the feed, which is `shut` on this thread.
+        const outer = delivering;
+        delivering = self;
+        defer delivering = outer;
+        self.mailbox.deliver(&m.post);
         return true;
     }
 
     /// The transport's, on the loop: no `send` posts after this.
     pub fn shut(self: *Feed) void {
+        self.owner = null;
+        // Inside its own `post`: the lock is this thread's already.
+        if (delivering == self) {
+            self.closed = true;
+            return;
+        }
         while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
         self.closed = true;
         self.lock.store(false, .release);
-        self.owner = null;
     }
 
     /// The transport's, once a message has run.

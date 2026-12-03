@@ -11,8 +11,10 @@ its client's loop, a client 256 KiB behind cut off. Left over:
 
 - A feed's holder learns its client left only from a write that returns
   false; a callback on the loop would tell a quiet one.
-- A write is an allocation and a post each. A broadcast of one message to
-  many feeds could share the bytes, and wake each loop once.
+- A write is a copy and a post each (the memory is the feed's own, kept).
+  On the shared queue the poster writes it itself (`Mailbox.deliver`);
+  with a loop per thread it is still a wake of the client's loop, where a
+  broadcast of one message to many feeds could share the bytes.
 - A feed over HTTP/3 is untested (`error.NotStreamable` if its exchange
   has no mailbox).
 - `Feed.behind_mark` is fixed; per feed it could be the app's.
