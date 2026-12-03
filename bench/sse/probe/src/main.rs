@@ -14,6 +14,10 @@ static LOST: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static EVENTS: AtomicU64 = AtomicU64::new(0);
 static SETTLED: AtomicU64 = AtomicU64::new(0);
+/// The longest gap in microseconds, and how many ms into the count it ended.
+static WORST: AtomicU64 = AtomicU64::new(0);
+static WORST_AT: AtomicU64 = AtomicU64::new(0);
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 const REQ: &[u8] = b"GET /ticks HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n";
 
 thread_local! { static GAPS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) }; }
@@ -41,7 +45,13 @@ async fn stream(port: u16) {
         let now = Instant::now();
         if ON.load(Relaxed) {
             EVENTS.fetch_add(events, Relaxed);
-            if let Some(l) = last { GAPS.with(|g| g.borrow_mut().push((now - l).as_micros() as u32)) }
+            if let Some(l) = last {
+                let gap = (now - l).as_micros() as u64;
+                GAPS.with(|g| g.borrow_mut().push(gap as u32));
+                if gap > WORST.load(Relaxed) && gap > WORST.fetch_max(gap, Relaxed) {
+                    WORST_AT.store(STARTED.get().map_or(0, |s| (now - *s).as_millis() as u64), Relaxed);
+                }
+            }
         }
         last = Some(now);
     }
@@ -58,6 +68,11 @@ fn main() {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let local = tokio::task::LocalSet::new();
             local.block_on(&rt, async {
+                // Never asleep: a reader the OS wakes late adds its lateness to every gap,
+                // and an idle Mac wakes it later the less the server under it does.
+                if std::env::var_os("PROBE_SLEEPS").is_none() {
+                    tokio::task::spawn_local(async { loop { tokio::task::yield_now().await } });
+                }
                 for i in 0..conns / threads {
                     tokio::task::spawn_local(stream(port));
                     if i % 100 == 99 { tokio::time::sleep(Duration::from_millis(20)).await }
@@ -71,6 +86,7 @@ fn main() {
     }
     while SETTLED.load(Relaxed) < conns / threads * threads { std::thread::sleep(Duration::from_millis(10)) }
     std::thread::sleep(Duration::from_secs_f64(warm));
+    let _ = STARTED.set(Instant::now());
     ON.store(true, Relaxed);
     println!("on");
     std::thread::sleep(Duration::from_secs_f64(secs));
@@ -79,8 +95,8 @@ fn main() {
     gaps.sort_unstable();
     let q = |p: f64| if gaps.is_empty() { f64::NAN } else { gaps[((gaps.len() as f64 * p) as usize).min(gaps.len() - 1)] as f64 / 1e3 };
     println!(
-        "{{\"open\":{},\"lost\":{},\"failed\":{},\"events\":{},\"gap_p50\":{:.3},\"gap_p99\":{:.3},\"gap_p999\":{:.3},\"gap_max\":{:.3}}}",
-        OPEN.load(Relaxed), LOST.load(Relaxed), FAILED.load(Relaxed), EVENTS.load(Relaxed), q(0.5), q(0.99), q(0.999), q(1.0)
+        "{{\"open\":{},\"lost\":{},\"failed\":{},\"events\":{},\"gap_p50\":{:.3},\"gap_p99\":{:.3},\"gap_p999\":{:.3},\"gap_max\":{:.3},\"worst_at_ms\":{}}}",
+        OPEN.load(Relaxed), LOST.load(Relaxed), FAILED.load(Relaxed), EVENTS.load(Relaxed), q(0.5), q(0.99), q(0.999), q(1.0), WORST_AT.load(Relaxed)
     );
     // The streams stay open while the caller weighs the server, outside what was timed.
     let _ = std::io::stdin().read_line(&mut String::new());

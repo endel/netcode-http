@@ -24,7 +24,27 @@ const Ticker = struct {
         try t.slots[nowMs() % t.slots.len].append(t.gpa, .{ .feed = feed });
     }
 
+    /// macOS wakes an ordinary thread's sleep milliseconds late a few times
+    /// a second, which every client due then sees. A thread that says it
+    /// keeps time, as an audio or a game loop does, is woken on it.
+    fn keepTime() void {
+        if (comptime !@import("builtin").os.tag.isDarwin()) return;
+        if (std.c.getenv("PLAIN_TICKER") != null) return;
+        const mach = struct {
+            extern "c" fn mach_thread_self() c_uint;
+            extern "c" fn thread_policy_set(thread: c_uint, flavor: c_uint, info: [*]const u32, count: c_uint) c_int;
+            extern "c" fn mach_timebase_info(info: *[2]u32) c_int;
+        };
+        var base: [2]u32 = undefined;
+        _ = mach.mach_timebase_info(&base);
+        const us: u64 = @as(u64, std.time.ns_per_us) * base[1] / base[0];
+        // THREAD_TIME_CONSTRAINT_POLICY: every millisecond, 100 us of work, done within 300.
+        const policy = [4]u32{ @intCast(1000 * us), @intCast(100 * us), @intCast(300 * us), 1 };
+        _ = mach.thread_policy_set(mach.mach_thread_self(), 2, &policy, policy.len);
+    }
+
     fn run(t: *Ticker) void {
+        keepTime();
         var done = nowMs();
         var buf: [20]u8 = undefined;
         while (true) {

@@ -2,7 +2,7 @@
 # ROUNDS runs of every server at each count, then the median of each figure.
 cd "$(dirname "$0")"
 : "${OUT:=results.jsonl}"; export OUT; rm -f "$OUT"
-for r in $(seq "${ROUNDS:-3}"); do FIRST=$r COOL="${COOL:-auto}" ./run.sh "$@" >/dev/null 2>&1; done
+for r in $(seq "${ROUNDS:-3}"); do FIRST=$r COOL="${COOL:-auto}" "${RUN:-./run.sh}" "$@" >/dev/null 2>&1; done
 python3 - "$OUT" <<'PY'
 import json, sys, statistics as st, collections
 rows = collections.defaultdict(list)

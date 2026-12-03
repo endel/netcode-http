@@ -8,7 +8,7 @@ import json, os, resource, socket, subprocess, sys, time
 
 TICK_MS = int(os.environ.get("TICK_MS", "100"))
 PROCS = int(os.environ.get("PROCS", "4"))
-PROBE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "probe/target/release/sse-probe")
+PROBE = os.environ.get("PROBE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "probe/target/release/sse-probe")
 
 def ps(pid, field):
     return subprocess.check_output(["ps", "-p", str(pid), "-o", field + "="]).decode().strip()
@@ -33,14 +33,19 @@ def mem(pid):
 
 def main():
     name, exe, conns = sys.argv[1], sys.argv[2], int(sys.argv[3]); secs = float(sys.argv[4]) if len(sys.argv) > 4 else 8
-    # The last server's ports, out of TIME_WAIT: "auto" waits longer for more of them.
-    cool = os.environ.get("COOL", "0"); time.sleep(10 + conns / 400 if cool == "auto" else float(cool))
+    # "auto" outwaits TIME_WAIT (30 s on macOS, 60 on Linux): the kernel reaping the
+    # last server's sockets all at once is a 20-30 ms stall in whoever runs then.
+    cool = os.environ.get("COOL", "0"); time.sleep((34 if sys.platform == "darwin" else 64) + conns / 1000 if cool == "auto" else float(cool))
     # AWAKE=n busy processes beside the run. An idle Mac clocks its cores down
     # under whoever asks least of them, so the server that uses less CPU reads
     # as the later one; a machine with other work to do doesn't.
     awake = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(int(os.environ.get("AWAKE", "0")))]
     port = 19000 + os.getpid() % 500
-    resource.setrlimit(resource.RLIMIT_NOFILE, (20000, 20000))
+    # Room for two descriptors a stream: an epoll loop keeps a second for each it writes to.
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    files = 60000 if hard == resource.RLIM_INFINITY else min(hard, 60000)
+    try: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))
+    except (ValueError, OSError): resource.setrlimit(resource.RLIMIT_NOFILE, (20000, 20000))  # macOS caps it per process
     srv = subprocess.Popen([exe], env={**os.environ, "PORT": str(port), "TICK_MS": str(TICK_MS), "HOST": "127.0.0.1"}, stdout=subprocess.DEVNULL, stderr=open(os.environ["ERR"], "w") if os.environ.get("ERR") else subprocess.DEVNULL)
     try:
         for _ in range(300):
@@ -60,7 +65,7 @@ def main():
         srv.kill(); srv.wait()
         for a in awake: a.kill(); a.wait()
     row = dict(name=name, conns=conns, **r, events_s=r["events"] / secs, ideal=conns * 1000 / TICK_MS, cores=cores, awake=len(awake), rss=rss, mem=foot, idle=idle, threads=thr)
-    print(f"{name:<9} conns {conns:>6} open {row['open']:>6} lost {row['lost']:>4} | {row['events_s']:>8.0f} ev/s of {row['ideal']:>7.0f} | gap p50 {row['gap_p50']:>6.2f} p99 {row['gap_p99']:>6.2f} p99.9 {row['gap_p999']:>6.2f} max {row['gap_max']:>6.1f} ms | cores {cores:>5.2f} mem {foot:>5.0f} rss {rss:>5.0f} MiB threads {thr}", flush=True)
+    print(f"{name:<9} conns {conns:>6} open {row['open']:>6} lost {row['lost']:>4} | {row['events_s']:>8.0f} ev/s of {row['ideal']:>7.0f} | gap p50 {row['gap_p50']:>6.2f} p99 {row['gap_p99']:>6.2f} p99.9 {row['gap_p999']:>6.2f} max {row['gap_max']:>6.1f} ms | (at {row.get('worst_at_ms', 0) / 1000:.1f}s) | cores {cores:>5.2f} mem {foot:>5.0f} rss {rss:>5.0f} MiB threads {thr}", flush=True)
     if os.environ.get("OUT"): open(os.environ["OUT"], "a").write(json.dumps(row) + "\n")
 
 if __name__ == "__main__": main()
