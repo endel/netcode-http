@@ -587,3 +587,62 @@ test "workers with tls: HTTP/3 connections are served from several threads, and 
     server.drain(5000);
     try std.testing.expect(sys.nanoTimestamp() - t0 < 5 * std.time.ns_per_s);
 }
+
+/// Keeps the feed its handler opens, for the test to write to.
+const Live = struct {
+    feed: std.atomic.Value(?*http.Feed) = .init(null),
+
+    fn open(live: *Live, ctx: *http.Context(.{})) !void {
+        try ctx.setHeader("Cache-Control", "no-cache");
+        live.feed.store(try ctx.feed(200, "text/event-stream"), .release);
+    }
+
+    fn opened(live: *Live) !*http.Feed {
+        var waited: u32 = 0;
+        while (waited < 2000) : (waited += 1) {
+            if (live.feed.swap(null, .acquire)) |f| return f;
+            sys.sleepNs(std.time.ns_per_ms);
+        }
+        return error.Timeout;
+    }
+};
+
+test "a feed: written from another thread after its handler returned, ended by release, false once the client left" {
+    for ([_]http.Server.Options.Scheduler{ .loops, .shared }) |scheduler| {
+        if (scheduler == .shared and @import("builtin").os.tag == .windows) continue; // no queue there
+        var live: Live = .{};
+        var router: http.Router = .init(gpa);
+        defer router.deinit();
+        try router.get("/live", &live, Live.open);
+        const server = try http.Server.create(gpa, &router, .{ .workers = 2, .scheduler = scheduler });
+        defer server.destroy();
+
+        // Read to its end by a client that stays.
+        var buf: [4096]u8 = undefined;
+        var len: usize = 0;
+        const reader = try std.Thread.spawn(.{}, support.fetchInto, .{ server.port(), "GET /live HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf, &len });
+        const feed = try live.opened();
+        try std.testing.expect(feed.event("tick", "1"));
+        try std.testing.expect(feed.send(&.{ "data: ", "2", "\n\n" }));
+        feed.release();
+        reader.join();
+        const got = buf[0..len];
+        try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 200 "));
+        try std.testing.expect(std.mem.indexOf(u8, got, "text/event-stream") != null);
+        try std.testing.expect(std.mem.indexOf(u8, got, "event: tick\ndata: 1\n\n") != null);
+        try std.testing.expect(std.mem.indexOf(u8, got, "data: 2\n\n") != null);
+        try std.testing.expect(std.mem.endsWith(u8, got, "\r\n0\r\n\r\n"));
+
+        // One that leaves: writes to it stop being taken.
+        const fd = try support.dial(server.port());
+        _ = try sys.write(fd, "GET /live HTTP/1.1\r\nHost: x\r\n\r\n");
+        const gone = try live.opened();
+        defer gone.release();
+        sys.close(fd);
+        var tries: u32 = 0;
+        while (gone.event(null, "still there?")) : (tries += 1) {
+            if (tries == 2000) return error.Timeout;
+            sys.sleepNs(std.time.ns_per_ms);
+        }
+    }
+}

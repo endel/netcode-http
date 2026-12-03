@@ -170,6 +170,101 @@ pub const BodyReader = struct {
     }
 };
 
+/// An answer that outlives its handler (`Context.feed`): the handler, on
+/// the loop, hands it to the app, and any thread writes to it from then
+/// on, a server-sent event to each of a game's watchers say, with no task
+/// held per client. Each `send` is copied and written on the client's
+/// loop. A client that is `behind_mark` behind is cut off rather than
+/// waited for, as is one whose write fails; `send` is false from then on,
+/// and once the client has left. `release` it exactly once.
+pub const Feed = struct {
+    gpa: std.mem.Allocator,
+    mailbox: *Mailbox,
+    /// The transport's, on the loop: the request, until the client is gone.
+    owner: ?*anyopaque,
+    on_loop: *const fn (*Mailbox.Post) void,
+    /// The holder's, the loop's, and one per message on its way.
+    refs: std.atomic.Value(u32) = .init(2),
+    lock: std.atomic.Value(bool) = .init(false),
+    /// Under `lock`: nothing more is posted.
+    closed: bool = false,
+
+    /// What a client may leave unread before it is cut off.
+    pub const behind_mark = 256 * 1024;
+
+    pub const Msg = struct {
+        post: Mailbox.Post,
+        feed: *Feed,
+        len: usize,
+        /// The holder let go: the stream ends whole.
+        finish: bool,
+
+        pub fn bytes(m: *Msg) []const u8 {
+            return @as([*]const u8, @ptrCast(m))[@sizeOf(Msg)..][0..m.len];
+        }
+    };
+
+    /// Any thread: `pieces` as one write. False when the client is gone.
+    pub fn send(self: *Feed, pieces: []const []const u8) bool {
+        return self.post(pieces, false);
+    }
+
+    /// A server-sent event of one line of `data`; `name` null for a plain message.
+    pub fn event(self: *Feed, name: ?[]const u8, data: []const u8) bool {
+        if (name) |n| return self.post(&.{ "event: ", n, "\ndata: ", data, "\n\n" }, false);
+        return self.post(&.{ "data: ", data, "\n\n" }, false);
+    }
+
+    /// The holder is done: the stream ends, unless it already has.
+    pub fn release(self: *Feed) void {
+        _ = self.post(&.{}, true);
+        self.unref();
+    }
+
+    fn post(self: *Feed, pieces: []const []const u8, finish: bool) bool {
+        var len: usize = 0;
+        for (pieces) |piece| len += piece.len;
+        const raw = self.gpa.alignedAlloc(u8, .of(Msg), @sizeOf(Msg) + len) catch return false;
+        const m: *Msg = @ptrCast(raw.ptr);
+        m.* = .{ .post = .{ .run = self.on_loop }, .feed = self, .len = len, .finish = finish };
+        var at: usize = @sizeOf(Msg);
+        for (pieces) |piece| {
+            @memcpy(raw[at..][0..piece.len], piece);
+            at += piece.len;
+        }
+        while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+        defer self.lock.store(false, .release);
+        if (self.closed) {
+            self.gpa.free(raw);
+            return false;
+        }
+        if (finish) self.closed = true;
+        _ = self.refs.fetchAdd(1, .monotonic);
+        self.mailbox.expect(); // off the loop: it is watched while this is open
+        self.mailbox.post(&m.post);
+        return true;
+    }
+
+    /// The transport's, on the loop: no `send` posts after this.
+    pub fn shut(self: *Feed) void {
+        while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+        self.closed = true;
+        self.lock.store(false, .release);
+        self.owner = null;
+    }
+
+    /// The transport's, once a message has run.
+    pub fn drop(self: *Feed, m: *Msg) void {
+        const raw: []align(@alignOf(Msg)) u8 = @as([*]align(@alignOf(Msg)) u8, @ptrCast(m))[0 .. @sizeOf(Msg) + m.len];
+        self.gpa.free(raw);
+        self.unref();
+    }
+
+    pub fn unref(self: *Feed) void {
+        if (self.refs.fetchSub(1, .acq_rel) == 1) self.gpa.destroy(self);
+    }
+};
+
 /// Server-sent events (`text/event-stream`), from a blocking handler (`Context.events`).
 pub const Events = struct {
     stream: *Stream,

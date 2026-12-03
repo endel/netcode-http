@@ -431,8 +431,25 @@ than a trip per small write.
 `ctx.events()` is a stream of server-sent events: `send(name, data)`, a
 `data:` line per line of `data`, and `comment(text)` to keep a quiet one
 alive through proxies. Each holds a blocking task for as long as it's
-open, so it suits a few clients each; a game pushing to many wants a
-stream written from the loop, which isn't here yet (TODO/streaming.md).
+open, so it suits a few clients each.
+
+A game pushing to many wants no task per client: `ctx.feed(status, type)`,
+from a handler on the loop, is an answer that outlives its handler. The
+app keeps the `*http.Feed` and writes to it from any thread, with `send`
+or `event(name, data)`, until it calls `release`, which ends the stream.
+
+```zig
+fn watch(game: *Game, ctx: *http.Context(.{})) !void {
+    const feed = try ctx.feed(200, "text/event-stream");
+    game.addWatcher(feed) catch feed.release();
+}
+
+// The game's own thread, each tick:
+if (!feed.event("score", json)) game.dropWatcher(feed); // which releases it
+```
+
+A write is false once the client has left, or was cut off for being
+`Feed.behind_mark` (256 KiB) behind: a feed never waits for a slow client.
 
 ## WebSockets
 

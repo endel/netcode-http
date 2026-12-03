@@ -5,12 +5,17 @@
 **In:** `ctx.stream(status, type)` in a blocking handler: each `write` a
 trip to the loop, waiting on `onHttpWritable` once 64 KiB is queued (where
 quic-zig's HTTP/1.1 and HTTP/3 both owe it). An error or the deadline cuts
-it off with a reset. Left over:
+it off with a reset. `ctx.feed(status, type)` on the loop: a `Feed` the
+app keeps and writes to from any thread, each write copied and posted to
+its client's loop, a client 256 KiB behind cut off. Left over:
 
-- Streams from the loop, pushed to: a game broadcasting to its SSE
-  clients without a task per client. Needs a stream that outlives its
-  handler, written from loop code, with a callback when its client
-  leaves. This is the shape netcode wants at scale.
+- A feed's holder learns its client left only from a write that returns
+  false; a callback on the loop would tell a quiet one.
+- A write is an allocation and a post each. A broadcast of one message to
+  many feeds could share the bytes, and wake each loop once.
+- A feed over HTTP/3 is untested (`error.NotStreamable` if its exchange
+  has no mailbox).
+- `Feed.behind_mark` is fixed; per feed it could be the app's.
 - A write is two hops (to the loop and back), about 16 µs; `writer(buf)`
   batches small ones. The loop joins a trip's pieces into one write, so
   one chunk, up to 4 KiB.

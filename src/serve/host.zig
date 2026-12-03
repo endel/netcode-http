@@ -16,6 +16,7 @@ const reaper_mod = @import("reaper.zig");
 const Reaper = reaper_mod.Reaper;
 const context = @import("../context.zig");
 const Stream = @import("../stream.zig").Stream;
+const Feed = @import("../stream.zig").Feed;
 const BodyReader = @import("../stream.zig").BodyReader;
 const router_mod = @import("../router.zig");
 const Router = router_mod.Router;
@@ -55,6 +56,8 @@ pub const Host = struct {
         content_length: ?u64,
         /// A blocking handler's, once it's started.
         off: ?*OffLoop = null,
+        /// The answer, once the handler made it one: the request lives as long.
+        feed: ?*Feed = null,
         /// A streamed body's bytes so far, against `max_body`.
         streamed_len: usize = 0,
 
@@ -161,7 +164,7 @@ pub const Host = struct {
         const found = self.router.find(&head) orelse return ex.pass();
         const p = self.acquire() catch return ex.abort();
         const arena = p.arena;
-        p.* = .{ .arena = arena, .pool = self.pendings, .ex = ex, .call = .{ .request = head, .response = undefined, .route = if (found.target) |t| t.pattern else "" }, .found = found, .content_length = ex.content_length };
+        p.* = .{ .arena = arena, .pool = self.pendings, .ex = ex, .call = .{ .request = head, .response = undefined, .route = if (found.target) |t| t.pattern else "", .feeder = openFeed }, .found = found, .content_length = ex.content_length };
         const a = p.arena.allocator();
         p.call.response = .init(a);
         p.call.request = copyHead(a, &head) catch return fail(p, 500);
@@ -220,6 +223,7 @@ pub const Host = struct {
     pub fn onHttpGone(_: *Host, ex: *Exchange) void {
         const p = pendingOf(ex) orelse return;
         p.ex = null;
+        if (p.feed != null) return endFeed(p);
         giveRoom(p, true);
         if (p.call.body) |reader| reader.end(error.Closed);
         // Still running: cancel it. Otherwise its `done` is on the way.
@@ -351,6 +355,49 @@ pub const Host = struct {
         if (len > 0) try ex.write(buf[0..len]);
     }
 
+    fn openFeed(call: *context.Call) anyerror!*Feed {
+        const p: *Pending = @alignCast(@fieldParentPtr("call", call));
+        if (p.off != null or call.loop != null) return error.NotOnLoop;
+        if (p.feed != null or call.response.answered) return error.Answered;
+        const ex = p.ex orelse return error.Closed;
+        const mailbox = ex.mailbox orelse return error.NotStreamable;
+        const gpa = p.arena.child_allocator;
+        const f = try gpa.create(Feed);
+        errdefer gpa.destroy(f);
+        var one: [1]context.Header = undefined;
+        try ex.sendHead(call.response.status, try headOf(p, &one), null);
+        call.response.streamed = true;
+        call.response.answered = true;
+        f.* = .{ .gpa = gpa, .mailbox = mailbox, .owner = p, .on_loop = feedOnLoop };
+        mailbox.expect(); // watched for as long as it's open, whatever is owed
+        p.feed = f;
+        return f;
+    }
+
+    /// A feed's message, on its client's loop.
+    fn feedOnLoop(post: *Mailbox.Post) void {
+        const m: *Feed.Msg = @alignCast(@fieldParentPtr("post", post));
+        const f = m.feed;
+        defer f.drop(m);
+        const p: *Pending = @ptrCast(@alignCast(f.owner orelse return));
+        const ex = p.ex.?;
+        if (!m.finish and ex.bufferedAmount() < Feed.behind_mark) {
+            if (ex.write(m.bytes())) |_| return else |_| {}
+        }
+        ex.user_data = null;
+        if (m.finish) ex.finish() else ex.abort();
+        endFeed(p);
+    }
+
+    fn endFeed(p: *Pending) void {
+        const f = p.feed.?;
+        p.feed = null;
+        f.shut();
+        f.mailbox.forget();
+        f.unref();
+        release(p);
+    }
+
     /// The stream's client caught up, or left: its writer goes on.
     fn giveRoom(p: *Pending, gone: bool) void {
         const s = p.call.stream orelse return;
@@ -377,6 +424,7 @@ pub const Host = struct {
 
     /// Sends the answer, then frees the request; a file's once it's all out.
     fn answer(p: *Pending) void {
+        if (p.feed != null) return; // its answer is the feed's, as it comes
         if (p.call.response.file != null and p.ex != null) return sendFile(p);
         respond(p);
         release(p);
