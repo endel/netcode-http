@@ -281,6 +281,19 @@ It does not start the next group, even with time to spare.
   (`strace` on `/health`), so Topcoat's numbers don't move with this.
   What the queue still adds on Linux is an `epoll_pwait` a request, one
   event a wait.
+- 2026-12-02, `orders` and its memory (builder).
+  - Topcoat's peak memory on Linux is the process's PSS once for each of
+    its threads: its sampler takes every task whose parent is in the
+    tree, and reads `smaps_rollup` for each. The 145 MiB was 47, three
+    threads; Axum's 58 is 19, three threads too. The ratio between apps
+    with as many threads holds, the figures don't. Not ours to fix; the
+    Mac's figures are RSS and right.
+  - Of our 47 MiB, about 30 were send buffers: a connection kept two of
+    the page's size, `pending` and `active` trading places at each send.
+    One now (quic-zig b91f40b): 52 MiB to 35 at the same 2.8k requests
+    a second, p99 48 ms. Against Axum's 19, what is left is the arenas'
+    budget (8 MiB a worker, the price of no mmap a request) and one
+    buffer a connection for what the kernel didn't take at once.
 
 ## Where the code is now
 
