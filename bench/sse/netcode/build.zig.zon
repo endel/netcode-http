@@ -3,7 +3,7 @@
     .version = "0.0.0",
     .fingerprint = 0x52789ede9d06925b,
     .dependencies = .{
-        .http = .{ .path = "../../../.claude/worktrees/every-core" },
+        .http = .{ .path = "../../.." },
     },
     .minimum_zig_version = "0.17.1",
     .paths = .{ "build.zig", "build.zig.zon", "src" },

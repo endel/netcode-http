@@ -3,8 +3,7 @@
 # COOL=40 waits before each, for the last one's ports to leave TIME_WAIT.
 # FIRST=1 or 2 starts with the second or third server: whoever follows the
 # heaviest run inherits what it left, so rounds.sh takes turns.
-# netcode's needs `ctx.emitter`, on the every-core branch until it is merged:
-#   (cd netcode && zig build -Drelease --fork=<quic-zig's every-core>)
+# Built first: (cd netcode && zig build -Drelease), and the Rust ones with cargo.
 cd "$(dirname "$0")"
 for n in "$@"; do
   for i in 0 1 2; do

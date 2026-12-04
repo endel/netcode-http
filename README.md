@@ -431,8 +431,57 @@ than a trip per small write.
 `ctx.events()` is a stream of server-sent events: `send(name, data)`, a
 `data:` line per line of `data`, and `comment(text)` to keep a quiet one
 alive through proxies. Each holds a blocking task for as long as it's
-open, so it suits a few clients each; a game pushing to many wants a
-stream written from the loop, which isn't here yet (TODO/streaming.md).
+open, so it suits a few clients each.
+
+A game pushing to many wants no task per client: `ctx.emitter(status, type)`,
+from a handler on the loop, is an answer that outlives its handler. The
+handler returns at once; the app keeps the `*http.Emitter` and writes to
+it from any thread, with `send` or `event(name, data)`, until it calls
+`release`, which ends the stream.
+
+```zig
+/// The app's own: who is watching, and how they are told.
+const Scores = struct {
+    mutex: std.Thread.Mutex = .{},
+    watchers: std.ArrayList(*http.Emitter) = .empty,
+
+    /// GET /scores: the handler only opens the stream and files it.
+    fn watch(scores: *Scores, ctx: *http.Context(.{})) !void {
+        const emitter = try ctx.emitter(200, "text/event-stream");
+        scores.mutex.lock();
+        defer scores.mutex.unlock();
+        scores.watchers.append(gpa, emitter) catch emitter.release();
+    }
+
+    /// Any thread, whenever there is news: the game's own tick, say.
+    fn tell(scores: *Scores, json: []const u8) void {
+        scores.mutex.lock();
+        defer scores.mutex.unlock();
+        var i: usize = 0;
+        while (i < scores.watchers.items.len) {
+            const emitter = scores.watchers.items[i];
+            if (emitter.event("score", json)) {
+                i += 1;
+            } else { // its client left, or fell behind
+                emitter.release();
+                _ = scores.watchers.swapRemove(i);
+            }
+        }
+    }
+};
+```
+
+A write is false once the client has left, or was cut off for being
+`Emitter.behind_mark` (256 KiB) behind: an emitter never waits for a slow
+client. That false is the only notice the app gets, and each emitter is
+`release`d exactly once, by whoever holds it. It is the same over
+HTTP/1.1 and HTTP/3. With the `.shared` scheduler the write is made from
+the calling thread when the connection is idle, so it is as punctual as
+that thread is.
+
+This API is expected to change: keeping the list, noticing who left and
+releasing each by hand is what every app above repeats
+([TODO/streaming.md](TODO/streaming.md)).
 
 ## WebSockets
 
@@ -491,10 +540,17 @@ defer api.destroy();
 api.drain(10_000); // on the way out: no new connections, and stop once those open are done
 ```
 
-`workers` serves from several threads, each with an event loop and the
-connections it was given, HTTP/3 ones too with `tls`; 0 is one per core.
-Handlers then run on all of them at once, so what they share must be safe
-for that, and a WebSocket route reaches only its own thread's sockets.
+`workers` serves from several threads, HTTP/3 too with `tls`; 0 is one
+per core. Handlers then run on all of them at once, so what they share
+must be safe for that, and a WebSocket route reaches only its own thread's
+sockets.
+
+`scheduler` says how they divide plain HTTP/1.1 connections. `.loops`
+keeps each on the thread that took it. `.shared` gives each request to
+whichever thread is free, so a slow handler holds up only its own
+request, and parks the threads the load doesn't need; a request's steps
+may then run on different threads, and WebSockets are all on one thread
+more. The default is `.shared` on macOS and `.loops` on Linux.
 
 ```zig
 const site = try http.Server.create(gpa, &router, .{ .port = 8080, .workers = 0 });

@@ -16,6 +16,7 @@ const reaper_mod = @import("reaper.zig");
 const Reaper = reaper_mod.Reaper;
 const context = @import("../context.zig");
 const Stream = @import("../stream.zig").Stream;
+const Emitter = @import("../stream.zig").Emitter;
 const BodyReader = @import("../stream.zig").BodyReader;
 const router_mod = @import("../router.zig");
 const Router = router_mod.Router;
@@ -45,6 +46,8 @@ pub const Host = struct {
         /// Where `release` returns it.
         pool: ?*Pendings,
         next: ?*Pending = null,
+        /// What its arena holds of its pool's `large` while kept there.
+        kept: usize = 0,
         /// Null once the client is gone, while a blocking handler still holds it.
         ex: ?*Exchange,
         call: context.Call,
@@ -53,6 +56,8 @@ pub const Host = struct {
         content_length: ?u64,
         /// A blocking handler's, once it's started.
         off: ?*OffLoop = null,
+        /// The answer, once the handler made it one: the request lives as long.
+        emitter: ?*Emitter = null,
         /// A streamed body's bytes so far, against `max_body`.
         streamed_len: usize = 0,
 
@@ -159,7 +164,7 @@ pub const Host = struct {
         const found = self.router.find(&head) orelse return ex.pass();
         const p = self.acquire() catch return ex.abort();
         const arena = p.arena;
-        p.* = .{ .arena = arena, .pool = self.pendings, .ex = ex, .call = .{ .request = head, .response = undefined, .route = if (found.target) |t| t.pattern else "" }, .found = found, .content_length = ex.content_length };
+        p.* = .{ .arena = arena, .pool = self.pendings, .ex = ex, .call = .{ .request = head, .response = undefined, .route = if (found.target) |t| t.pattern else "", .emitter_opener = openEmitter }, .found = found, .content_length = ex.content_length };
         const a = p.arena.allocator();
         p.call.response = .init(a);
         p.call.request = copyHead(a, &head) catch return fail(p, 500);
@@ -218,6 +223,7 @@ pub const Host = struct {
     pub fn onHttpGone(_: *Host, ex: *Exchange) void {
         const p = pendingOf(ex) orelse return;
         p.ex = null;
+        if (p.emitter != null) return endEmitter(p);
         giveRoom(p, true);
         if (p.call.body) |reader| reader.end(error.Closed);
         // Still running: cancel it. Otherwise its `done` is on the way.
@@ -349,6 +355,48 @@ pub const Host = struct {
         if (len > 0) try ex.write(buf[0..len]);
     }
 
+    fn openEmitter(call: *context.Call) anyerror!*Emitter {
+        const p: *Pending = @alignCast(@fieldParentPtr("call", call));
+        if (p.off != null or call.loop != null) return error.NotOnLoop;
+        if (call.response.answered) return error.Answered; // an emitter's included
+        const ex = p.ex orelse return error.Closed;
+        const mailbox = ex.mailbox orelse return error.NotStreamable;
+        var one: [1]context.Header = undefined;
+        const head = try headOf(p, &one);
+        const f = try Emitter.open(p.arena.child_allocator, mailbox, p, emitterOnLoop);
+        errdefer {
+            f.close();
+            f.release(); // the holder's, which the handler never got
+        }
+        try ex.sendHead(call.response.status, head, null);
+        call.response.streamed = true;
+        call.response.answered = true;
+        p.emitter = f;
+        return f;
+    }
+
+    /// An emitter's message, on its client's loop.
+    fn emitterOnLoop(post: *Mailbox.Post) void {
+        const m: *Emitter.Msg = @alignCast(@fieldParentPtr("post", post));
+        const f = m.emitter;
+        defer f.drop(m);
+        const p: *Pending = @ptrCast(@alignCast(f.owner orelse return));
+        const ex = p.ex.?;
+        if (!m.finish and ex.bufferedAmount() < Emitter.behind_mark) {
+            if (ex.write(m.bytes())) |_| return else |_| {}
+        }
+        ex.user_data = null;
+        if (m.finish) ex.finish() else ex.abort();
+        endEmitter(p);
+    }
+
+    fn endEmitter(p: *Pending) void {
+        const f = p.emitter.?;
+        p.emitter = null;
+        f.close();
+        release(p);
+    }
+
     /// The stream's client caught up, or left: its writer goes on.
     fn giveRoom(p: *Pending, gone: bool) void {
         const s = p.call.stream orelse return;
@@ -375,6 +423,7 @@ pub const Host = struct {
 
     /// Sends the answer, then frees the request; a file's once it's all out.
     fn answer(p: *Pending) void {
+        if (p.emitter != null) return; // its answer is the emitter's, as it comes
         if (p.call.response.file != null and p.ex != null) return sendFile(p);
         respond(p);
         release(p);
@@ -463,34 +512,71 @@ pub const Host = struct {
 /// Requests' state, kept between them so a request costs no allocation
 /// (`Host.pendings`). The app keeps it, one per loop: a `Host` may live no
 /// longer than a callback. The Hosts sharing one share their `gpa`.
+///
+/// A request goes back to the one it came from, from whichever thread
+/// ends it: with workers sharing their connections that isn't the one
+/// that began it.
 pub const Pendings = struct {
+    lock: std.atomic.Value(bool) = .init(false),
     free: ?*Host.Pending = null,
     len: u32 = 0,
     /// At most this many kept; past it, a request's state is freed.
     max: u32 = 256,
 
-    /// What each keeps of its arena: past it, a large request's memory is freed.
+    /// Bytes its requests keep past `kept_bytes` each.
+    large: usize = 0,
+
+    /// What each keeps of its arena whatever the others do.
     const kept_bytes = 8 * 1024 - 64; // with the arena's header, inside smp_allocator's 8 KiB class
+    /// What one may keep when its request needed more, a page of HTML
+    /// say: past smp_allocator's classes every allocation is a mapping
+    /// asked of the system and given back, a request at a time.
+    const large_bytes = 512 * 1024;
+    /// And all of a pool's together, so a burst of large requests
+    /// doesn't stay in memory for good.
+    const large_budget = 8 * 1024 * 1024;
 
     /// Once its server has stopped, every request released.
     pub fn deinit(self: *Pendings) void {
         while (self.pop()) |p| p.destroy();
     }
 
+    fn take(self: *Pendings) void {
+        while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+    }
+
     fn pop(self: *Pendings) ?*Host.Pending {
+        self.take();
+        defer self.lock.store(false, .release);
         const p = self.free orelse return null;
         self.free = p.next;
         self.len -= 1;
+        self.large -= p.kept;
+        p.kept = 0;
         return p;
+    }
+
+    /// A place in the pool, or null when it's full; and `bytes` of the
+    /// budget, or 0 when they're small or it has no room.
+    fn claim(self: *Pendings, bytes: usize) ?usize {
+        self.take();
+        defer self.lock.store(false, .release);
+        if (self.len == self.max) return null;
+        self.len += 1;
+        if (bytes <= kept_bytes or self.large + bytes > large_budget) return 0;
+        self.large += bytes;
+        return bytes;
     }
 
     /// False when it's full: the caller frees `p`.
     fn keep(self: *Pendings, p: *Host.Pending) bool {
-        if (self.len == self.max) return false;
-        _ = p.arena.reset(.{ .retain_with_limit = kept_bytes });
+        p.kept = self.claim(@min(p.arena.queryCapacity(), large_bytes)) orelse return false;
+        // As one block: the next request's buffer grows in place.
+        _ = p.arena.reset(.{ .retain_with_limit = @max(p.kept, kept_bytes) });
+        self.take();
+        defer self.lock.store(false, .release);
         p.next = self.free;
         self.free = p;
-        self.len += 1;
         return true;
     }
 };

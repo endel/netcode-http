@@ -2,9 +2,20 @@
 
 ## Unreleased
 
+- `ctx.emitter(status, type)` answers with a stream that outlives its handler:
+  the app keeps the `http.Emitter` and writes to it from any thread, so
+  server-sent events reach many clients with no task held for each. Over
+  HTTP/1.1 and HTTP/3. Its API is expected to change.
 - `http.Server` takes `workers`: served from several threads, each with an
   event loop and its share of the connections, HTTP/3 ones with `tls`; 0 is
   one per core. Handlers then run on all of them at once.
+- `http.Server` takes `scheduler`: with `.shared`, the default on macOS,
+  `workers` share plain HTTP/1.1 connections and each request goes to
+  whichever is free, so a slow handler no longer holds up the requests
+  that happened to be on its thread.
+- A request whose handler needs more than 8 KiB of `ctx.arena`, a page of
+  HTML say, no longer has that memory mapped and unmapped by the system
+  every time: 2.5 times the requests per second on a 9 KiB page.
 - `http.Signer`: links signed with a key, optionally expiring, and the
   middleware that answers 403 to any other.
 - `http.SameOrigin`: cross-site requests that change something are 403,

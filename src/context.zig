@@ -9,6 +9,7 @@ const streams = @import("stream.zig");
 const Stream = streams.Stream;
 const BodyReader = streams.BodyReader;
 const Events = streams.Events;
+const Emitter = streams.Emitter;
 const FileBody = @import("files.zig").Body;
 
 const endpoint = @import("endpoint");
@@ -239,6 +240,8 @@ pub const Call = struct {
     loop: ?*Mailbox = null,
     /// While a blocking handler runs: its answer as a stream (`Context.stream`).
     stream: ?*Stream = null,
+    /// The transport's way to an answer that outlives the handler (`Context.emitter`).
+    emitter_opener: ?*const fn (*Call) anyerror!*Emitter = null,
     /// A streamed body's (`endpoint.BodyStream`), read as it arrives.
     body: ?*BodyReader = null,
     /// What middleware left for the handler, one per type, in the arena.
@@ -335,6 +338,17 @@ pub fn Context(comptime spec: Spec) type {
         /// `send`, of a body that outlives the answer: not copied.
         pub fn sendOwned(self: *Self, status: u16, content_type: []const u8, body: []const u8) void {
             self.response.sendOwned(status, content_type, body);
+        }
+
+        /// The answer as a stream that outlives this handler, for the app
+        /// to keep and write to from any thread (`Emitter`): `status`, the
+        /// headers set so far and `content_type` go now. From a handler on
+        /// the loop; in a blocking one, `error.NotOnLoop`.
+        pub fn emitter(self: *Self, status: u16, content_type: []const u8) !*Emitter {
+            const open = self.call.emitter_opener orelse return error.NotStreamable;
+            self.response.status = status;
+            self.response.content_type = content_type;
+            return open(self.call);
         }
 
         /// The answer as it's made, from a blocking handler: `status`, the

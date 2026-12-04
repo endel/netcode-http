@@ -442,12 +442,17 @@ fn whichThread(ctx: *http.Context(.{})) !void {
     try ctx.text(200, try std.fmt.allocPrint(ctx.arena, "{d}", .{std.Thread.getCurrentId()}));
 }
 
+fn whichThreadSlowly(ctx: *http.Context(.{})) !void {
+    sys.sleepNs(40 * std.time.ns_per_ms);
+    return whichThread(ctx);
+}
+
 test "workers: connections are served from several threads, and a drain stops them all" {
     var router: http.Router = .init(gpa);
     defer router.deinit();
     try router.get("/thread", {}, whichThread);
 
-    const server = try http.Server.create(gpa, &router, .{ .workers = 4 });
+    const server = try http.Server.create(gpa, &router, .{ .workers = 4, .scheduler = .loops });
     defer server.destroy();
 
     var threads: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
@@ -467,6 +472,91 @@ test "workers: connections are served from several threads, and a drain stops th
     const port = server.port();
     server.drain(1_000);
     try std.testing.expectError(error.ConnectionRefused, dial(port));
+}
+
+test "workers sharing their connections: requests that hold a thread don't wait for each other" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.get("/thread", {}, whichThreadSlowly);
+    try router.get("/hello", {}, hello);
+
+    const server = try http.Server.create(gpa, &router, .{ .workers = 4, .scheduler = .shared });
+    defer server.destroy();
+
+    var bufs: [4][1024]u8 = undefined;
+    var lens: [4]usize = @splat(0);
+    var clients: [4]std.Thread = undefined;
+    const t0 = sys.nanoTimestamp();
+    for (&clients, &bufs, &lens) |*t, *buf, *len| {
+        t.* = try std.Thread.spawn(.{}, support.fetchInto, .{ server.port(), "GET /thread HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", buf, len });
+    }
+    for (clients) |t| t.join();
+    // One after another on a thread they would take 160 ms.
+    try std.testing.expect(sys.nanoTimestamp() - t0 < 140 * std.time.ns_per_ms);
+    var threads: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
+    defer threads.deinit(gpa);
+    for (&bufs, lens) |*buf, len| try threads.put(gpa, try std.fmt.parseInt(u64, bodyOf(buf[0..len]), 10), {});
+    try std.testing.expect(threads.count() >= 2);
+
+    // Many requests, so that their state changes hands between threads.
+    var buf: [1024]u8 = undefined;
+    for (0..200) |_| try expectEqualStrings("hello", bodyOf(try fetch(server.port(), "GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf)));
+
+    const port = server.port();
+    server.drain(1_000);
+    try std.testing.expectError(error.ConnectionRefused, dial(port));
+}
+
+const Room = struct {
+    members: [4]?*http.WebSocket = @splat(null),
+    closed: std.atomic.Value(u32) = .init(0),
+};
+
+/// What one says, all hear: its sockets are one thread's.
+const Talk = struct {
+    pub fn open(_: *Room, _: *http.Context(.{})) !void {}
+
+    pub fn ready(room: *Room, ws: *http.WebSocket, _: *http.Call) void {
+        for (&room.members) |*m| if (m.* == null) {
+            m.* = ws;
+            break;
+        };
+        ws.sendText("in") catch {};
+    }
+
+    pub fn message(room: *Room, _: *http.WebSocket, data: []const u8, _: http.WebSocket.Kind) void {
+        for (room.members) |m| if (m) |ws| ws.sendText(data) catch {};
+    }
+
+    pub fn close(room: *Room, ws: *http.WebSocket, _: u16, _: []const u8) void {
+        for (&room.members) |*m| if (m.* == ws) {
+            m.* = null;
+        };
+        _ = room.closed.fetchAdd(1, .release);
+    }
+};
+
+test "workers sharing their connections: a WebSocket route reaches every socket, requests served beside them" {
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var room: Room = .{};
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.ws("/room", &room, Talk);
+    try router.get("/hello", {}, hello);
+    const server = try http.Server.create(gpa, &router, .{ .workers = 4, .scheduler = .shared });
+    defer server.destroy();
+
+    var buf: [512]u8 = undefined;
+    var fds: [3]std.posix.fd_t = undefined;
+    for (&fds) |*fd| {
+        fd.* = try wsOpen(server.port(), "/room");
+        try expectEqualStrings("in", try wsRead(fd.*, &buf));
+    }
+    defer for (fds) |fd| sys.close(fd);
+    try expectEqualStrings("hello", bodyOf(try fetch(server.port(), "GET /hello HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf)));
+    try wsWrite(fds[1], 1, "all");
+    for (fds) |fd| try expectEqualStrings("all", try wsRead(fd, &buf));
 }
 
 test "workers with tls: HTTP/3 connections are served from several threads, and a drain stops them all" {
@@ -496,4 +586,113 @@ test "workers with tls: HTTP/3 connections are served from several threads, and 
     const t0: i64 = sys.nanoTimestamp();
     server.drain(5000);
     try std.testing.expect(sys.nanoTimestamp() - t0 < 5 * std.time.ns_per_s);
+}
+
+/// Keeps the emitter its handler opens, for the test to write to.
+const Live = struct {
+    emitter: std.atomic.Value(?*http.Emitter) = .init(null),
+
+    fn open(live: *Live, ctx: *http.Context(.{})) !void {
+        try ctx.setHeader("Cache-Control", "no-cache");
+        live.emitter.store(try ctx.emitter(200, "text/event-stream"), .release);
+    }
+
+    fn opened(live: *Live) !*http.Emitter {
+        var waited: u32 = 0;
+        while (waited < 2000) : (waited += 1) {
+            if (live.emitter.swap(null, .acquire)) |f| return f;
+            sys.sleepNs(std.time.ns_per_ms);
+        }
+        return error.Timeout;
+    }
+
+    /// Two events, then the end.
+    fn writeTwo(emitter: *http.Emitter) bool {
+        defer emitter.release();
+        return emitter.event("tick", "1") and emitter.send(&.{ "data: ", "2", "\n\n" });
+    }
+
+    /// Until a write to `emitter` is refused: its client has left.
+    fn untilRefused(emitter: *http.Emitter) !void {
+        var tries: u32 = 0;
+        while (emitter.event(null, "still there?")) : (tries += 1) {
+            if (tries == 5000) return error.Timeout;
+            sys.sleepNs(std.time.ns_per_ms);
+        }
+    }
+};
+
+test "an emitter: written from another thread after its handler returned, ended by release, false once the client left" {
+    for ([_]http.Server.Options.Scheduler{ .loops, .shared }) |scheduler| {
+        if (scheduler == .shared and @import("builtin").os.tag == .windows) continue; // no queue there
+        var live: Live = .{};
+        var router: http.Router = .init(gpa);
+        defer router.deinit();
+        try router.get("/live", &live, Live.open);
+        const server = try http.Server.create(gpa, &router, .{ .workers = 2, .scheduler = scheduler });
+        defer server.destroy();
+
+        // Read to its end by a client that stays.
+        var buf: [4096]u8 = undefined;
+        var len: usize = 0;
+        const reader = try std.Thread.spawn(.{}, support.fetchInto, .{ server.port(), "GET /live HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf, &len });
+        const wrote = Live.writeTwo(try live.opened());
+        reader.join();
+        try std.testing.expect(wrote);
+        const got = buf[0..len];
+        try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 200 "));
+        try std.testing.expect(std.mem.indexOf(u8, got, "text/event-stream") != null);
+        try std.testing.expect(std.mem.indexOf(u8, got, "event: tick\ndata: 1\n\n") != null);
+        try std.testing.expect(std.mem.indexOf(u8, got, "data: 2\n\n") != null);
+        try std.testing.expect(std.mem.endsWith(u8, got, "\r\n0\r\n\r\n"));
+
+        // One that leaves: writes to it stop being taken.
+        const fd = try support.dial(server.port());
+        _ = try sys.write(fd, "GET /live HTTP/1.1\r\nHost: x\r\n\r\n");
+        const gone = try live.opened();
+        defer gone.release();
+        sys.close(fd);
+        try Live.untilRefused(gone);
+    }
+}
+
+/// What the test's other thread does with the emitter once it's open.
+fn writeAndRelease(live: *Live, failed: *bool) void {
+    const emitter = live.opened() catch {
+        failed.* = true;
+        return;
+    };
+    failed.* = !Live.writeTwo(emitter);
+}
+
+test "an emitter over HTTP/3: written from another thread, ended by release, false once the client left" {
+    var live: Live = .{};
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.get("/live", &live, Live.open);
+    const server = try http.Server.create(gpa, &router, .{ .tls = .{
+        .cert_path = "../quic-zig/interop/browser/certs/server.crt",
+        .key_path = "../quic-zig/interop/browser/certs/server.key",
+    } });
+    defer server.destroy();
+    var client: ClientLoop = .{ .loop = try .init(.{}) };
+    defer client.loop.deinit();
+
+    // Read to its end by a client that stays.
+    var failed = false;
+    const writer = try std.Thread.spawn(.{}, writeAndRelease, .{ &live, &failed });
+    var stays: http.testing.Http3 = .{ .path = "/live" };
+    const fetched = stays.fetch(gpa, &client.loop, server.port(), &client);
+    writer.join();
+    try fetched;
+    try std.testing.expect(!failed);
+    try expectEqualStrings("200", &stays.status);
+    try expectEqualStrings("event: tick\ndata: 1\n\ndata: 2\n\n", stays.text());
+
+    // One that leaves with the head: writes to it stop being taken.
+    var leaves: http.testing.Http3 = .{ .path = "/live", .head_only = true };
+    try leaves.fetch(gpa, &client.loop, server.port(), &client);
+    const gone = try live.opened();
+    defer gone.release();
+    try Live.untilRefused(gone);
 }
