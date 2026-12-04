@@ -47,7 +47,7 @@ const stream = @import("stream.zig");
 pub const Stream = stream.Stream;
 /// Server-sent events over a `Stream` (`Context.events`).
 pub const Events = stream.Events;
-pub const Feed = stream.Feed;
+pub const Emitter = stream.Emitter;
 /// A body as it arrives (`endpoint.BodyStream`): a blocking handler's `ctx.body`.
 pub const BodyReader = stream.BodyReader;
 

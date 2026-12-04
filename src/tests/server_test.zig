@@ -588,41 +588,41 @@ test "workers with tls: HTTP/3 connections are served from several threads, and 
     try std.testing.expect(sys.nanoTimestamp() - t0 < 5 * std.time.ns_per_s);
 }
 
-/// Keeps the feed its handler opens, for the test to write to.
+/// Keeps the emitter its handler opens, for the test to write to.
 const Live = struct {
-    feed: std.atomic.Value(?*http.Feed) = .init(null),
+    emitter: std.atomic.Value(?*http.Emitter) = .init(null),
 
     fn open(live: *Live, ctx: *http.Context(.{})) !void {
         try ctx.setHeader("Cache-Control", "no-cache");
-        live.feed.store(try ctx.feed(200, "text/event-stream"), .release);
+        live.emitter.store(try ctx.emitter(200, "text/event-stream"), .release);
     }
 
-    fn opened(live: *Live) !*http.Feed {
+    fn opened(live: *Live) !*http.Emitter {
         var waited: u32 = 0;
         while (waited < 2000) : (waited += 1) {
-            if (live.feed.swap(null, .acquire)) |f| return f;
+            if (live.emitter.swap(null, .acquire)) |f| return f;
             sys.sleepNs(std.time.ns_per_ms);
         }
         return error.Timeout;
     }
 
     /// Two events, then the end.
-    fn writeTwo(feed: *http.Feed) bool {
-        defer feed.release();
-        return feed.event("tick", "1") and feed.send(&.{ "data: ", "2", "\n\n" });
+    fn writeTwo(emitter: *http.Emitter) bool {
+        defer emitter.release();
+        return emitter.event("tick", "1") and emitter.send(&.{ "data: ", "2", "\n\n" });
     }
 
-    /// Until a write to `feed` is refused: its client has left.
-    fn untilRefused(feed: *http.Feed) !void {
+    /// Until a write to `emitter` is refused: its client has left.
+    fn untilRefused(emitter: *http.Emitter) !void {
         var tries: u32 = 0;
-        while (feed.event(null, "still there?")) : (tries += 1) {
+        while (emitter.event(null, "still there?")) : (tries += 1) {
             if (tries == 5000) return error.Timeout;
             sys.sleepNs(std.time.ns_per_ms);
         }
     }
 };
 
-test "a feed: written from another thread after its handler returned, ended by release, false once the client left" {
+test "an emitter: written from another thread after its handler returned, ended by release, false once the client left" {
     for ([_]http.Server.Options.Scheduler{ .loops, .shared }) |scheduler| {
         if (scheduler == .shared and @import("builtin").os.tag == .windows) continue; // no queue there
         var live: Live = .{};
@@ -656,16 +656,16 @@ test "a feed: written from another thread after its handler returned, ended by r
     }
 }
 
-/// What the test's other thread does with the feed once it's open.
+/// What the test's other thread does with the emitter once it's open.
 fn writeAndRelease(live: *Live, failed: *bool) void {
-    const feed = live.opened() catch {
+    const emitter = live.opened() catch {
         failed.* = true;
         return;
     };
-    failed.* = !Live.writeTwo(feed);
+    failed.* = !Live.writeTwo(emitter);
 }
 
-test "a feed over HTTP/3: written from another thread, ended by release, false once the client left" {
+test "an emitter over HTTP/3: written from another thread, ended by release, false once the client left" {
     var live: Live = .{};
     var router: http.Router = .init(gpa);
     defer router.deinit();

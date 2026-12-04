@@ -433,23 +433,23 @@ than a trip per small write.
 alive through proxies. Each holds a blocking task for as long as it's
 open, so it suits a few clients each.
 
-A game pushing to many wants no task per client: `ctx.feed(status, type)`,
+A game pushing to many wants no task per client: `ctx.emitter(status, type)`,
 from a handler on the loop, is an answer that outlives its handler. The
-app keeps the `*http.Feed` and writes to it from any thread, with `send`
+app keeps the `*http.Emitter` and writes to it from any thread, with `send`
 or `event(name, data)`, until it calls `release`, which ends the stream.
 
 ```zig
 fn watch(game: *Game, ctx: *http.Context(.{})) !void {
-    const feed = try ctx.feed(200, "text/event-stream");
-    game.addWatcher(feed) catch feed.release();
+    const emitter = try ctx.emitter(200, "text/event-stream");
+    game.addWatcher(emitter) catch emitter.release();
 }
 
 // The game's own thread, each tick:
-if (!feed.event("score", json)) game.dropWatcher(feed); // which releases it
+if (!emitter.event("score", json)) game.dropWatcher(emitter); // which releases it
 ```
 
 A write is false once the client has left, or was cut off for being
-`Feed.behind_mark` (256 KiB) behind: a feed never waits for a slow client.
+`Emitter.behind_mark` (256 KiB) behind: an emitter never waits for a slow client.
 It is the same over HTTP/1.1 and HTTP/3.
 With the `.shared` scheduler the write is made from the calling thread
 when the connection is idle, so it is as punctual as that thread is.

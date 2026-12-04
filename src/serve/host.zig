@@ -16,7 +16,7 @@ const reaper_mod = @import("reaper.zig");
 const Reaper = reaper_mod.Reaper;
 const context = @import("../context.zig");
 const Stream = @import("../stream.zig").Stream;
-const Feed = @import("../stream.zig").Feed;
+const Emitter = @import("../stream.zig").Emitter;
 const BodyReader = @import("../stream.zig").BodyReader;
 const router_mod = @import("../router.zig");
 const Router = router_mod.Router;
@@ -57,7 +57,7 @@ pub const Host = struct {
         /// A blocking handler's, once it's started.
         off: ?*OffLoop = null,
         /// The answer, once the handler made it one: the request lives as long.
-        feed: ?*Feed = null,
+        emitter: ?*Emitter = null,
         /// A streamed body's bytes so far, against `max_body`.
         streamed_len: usize = 0,
 
@@ -164,7 +164,7 @@ pub const Host = struct {
         const found = self.router.find(&head) orelse return ex.pass();
         const p = self.acquire() catch return ex.abort();
         const arena = p.arena;
-        p.* = .{ .arena = arena, .pool = self.pendings, .ex = ex, .call = .{ .request = head, .response = undefined, .route = if (found.target) |t| t.pattern else "", .feeder = openFeed }, .found = found, .content_length = ex.content_length };
+        p.* = .{ .arena = arena, .pool = self.pendings, .ex = ex, .call = .{ .request = head, .response = undefined, .route = if (found.target) |t| t.pattern else "", .emitter_opener = openEmitter }, .found = found, .content_length = ex.content_length };
         const a = p.arena.allocator();
         p.call.response = .init(a);
         p.call.request = copyHead(a, &head) catch return fail(p, 500);
@@ -223,7 +223,7 @@ pub const Host = struct {
     pub fn onHttpGone(_: *Host, ex: *Exchange) void {
         const p = pendingOf(ex) orelse return;
         p.ex = null;
-        if (p.feed != null) return endFeed(p);
+        if (p.emitter != null) return endEmitter(p);
         giveRoom(p, true);
         if (p.call.body) |reader| reader.end(error.Closed);
         // Still running: cancel it. Otherwise its `done` is on the way.
@@ -355,15 +355,15 @@ pub const Host = struct {
         if (len > 0) try ex.write(buf[0..len]);
     }
 
-    fn openFeed(call: *context.Call) anyerror!*Feed {
+    fn openEmitter(call: *context.Call) anyerror!*Emitter {
         const p: *Pending = @alignCast(@fieldParentPtr("call", call));
         if (p.off != null or call.loop != null) return error.NotOnLoop;
-        if (call.response.answered) return error.Answered; // a feed's included
+        if (call.response.answered) return error.Answered; // an emitter's included
         const ex = p.ex orelse return error.Closed;
         const mailbox = ex.mailbox orelse return error.NotStreamable;
         var one: [1]context.Header = undefined;
         const head = try headOf(p, &one);
-        const f = try Feed.open(p.arena.child_allocator, mailbox, p, feedOnLoop);
+        const f = try Emitter.open(p.arena.child_allocator, mailbox, p, emitterOnLoop);
         errdefer {
             f.close();
             f.release(); // the holder's, which the handler never got
@@ -371,28 +371,28 @@ pub const Host = struct {
         try ex.sendHead(call.response.status, head, null);
         call.response.streamed = true;
         call.response.answered = true;
-        p.feed = f;
+        p.emitter = f;
         return f;
     }
 
-    /// A feed's message, on its client's loop.
-    fn feedOnLoop(post: *Mailbox.Post) void {
-        const m: *Feed.Msg = @alignCast(@fieldParentPtr("post", post));
-        const f = m.feed;
+    /// An emitter's message, on its client's loop.
+    fn emitterOnLoop(post: *Mailbox.Post) void {
+        const m: *Emitter.Msg = @alignCast(@fieldParentPtr("post", post));
+        const f = m.emitter;
         defer f.drop(m);
         const p: *Pending = @ptrCast(@alignCast(f.owner orelse return));
         const ex = p.ex.?;
-        if (!m.finish and ex.bufferedAmount() < Feed.behind_mark) {
+        if (!m.finish and ex.bufferedAmount() < Emitter.behind_mark) {
             if (ex.write(m.bytes())) |_| return else |_| {}
         }
         ex.user_data = null;
         if (m.finish) ex.finish() else ex.abort();
-        endFeed(p);
+        endEmitter(p);
     }
 
-    fn endFeed(p: *Pending) void {
-        const f = p.feed.?;
-        p.feed = null;
+    fn endEmitter(p: *Pending) void {
+        const f = p.emitter.?;
+        p.emitter = null;
         f.close();
         release(p);
     }
@@ -423,7 +423,7 @@ pub const Host = struct {
 
     /// Sends the answer, then frees the request; a file's once it's all out.
     fn answer(p: *Pending) void {
-        if (p.feed != null) return; // its answer is the feed's, as it comes
+        if (p.emitter != null) return; // its answer is the emitter's, as it comes
         if (p.call.response.file != null and p.ex != null) return sendFile(p);
         respond(p);
         release(p);

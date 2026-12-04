@@ -5,19 +5,19 @@
 **In:** `ctx.stream(status, type)` in a blocking handler: each `write` a
 trip to the loop, waiting on `onHttpWritable` once 64 KiB is queued (where
 quic-zig's HTTP/1.1 and HTTP/3 both owe it). An error or the deadline cuts
-it off with a reset. `ctx.feed(status, type)` on the loop: a `Feed` the
+it off with a reset. `ctx.emitter(status, type)` on the loop: an `Emitter` the
 app keeps and writes to from any thread, each write copied and posted to
 its client's loop, a client 256 KiB behind cut off. Left over:
 
-- A feed's holder learns its client left only from a write that returns
+- An emitter's holder learns its client left only from a write that returns
   false; a callback on the loop would tell a quiet one.
-- A write is a copy and a post each (the memory is the feed's own, kept).
+- A write is a copy and a post each (the memory is the emitter's own, kept).
   On the shared queue the poster writes it itself (`Mailbox.deliver`);
   with a loop per thread it is still a wake of the client's loop, where a
-  broadcast of one message to many feeds could share the bytes.
-- A feed over HTTP/3 is always a post to its connection's loop: writing
+  broadcast of one message to many emitters could share the bytes.
+- An emitter over HTTP/3 is always a post to its connection's loop: writing
   from the sending thread is the HTTP/1.1 queue's alone.
-- `Feed.behind_mark` is fixed; per feed it could be the app's.
+- `Emitter.behind_mark` is fixed; per emitter it could be the app's.
 - A write is two hops (to the loop and back), about 16 µs; `writer(buf)`
   batches small ones. The loop joins a trip's pieces into one write, so
   one chunk, up to 4 KiB.

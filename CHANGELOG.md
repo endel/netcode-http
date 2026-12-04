@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- `ctx.feed(status, type)` answers with a stream that outlives its handler:
-  the app keeps the `http.Feed` and writes to it from any thread, so
+- `ctx.emitter(status, type)` answers with a stream that outlives its handler:
+  the app keeps the `http.Emitter` and writes to it from any thread, so
   server-sent events reach many clients with no task held for each.
 - `http.Server` takes `workers`: served from several threads, each with an
   event loop and its share of the connections, HTTP/3 ones with `tls`; 0 is

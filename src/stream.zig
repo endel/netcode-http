@@ -170,7 +170,7 @@ pub const BodyReader = struct {
     }
 };
 
-/// An answer that outlives its handler (`Context.feed`): the handler, on
+/// An answer that outlives its handler (`Context.emitter`): the handler, on
 /// the loop, hands it to the app, and any thread writes to it from then
 /// on, a server-sent event to each of a game's watchers say, with no task
 /// held per client. Each `send` is copied, and written from the sending
@@ -178,7 +178,7 @@ pub const BodyReader = struct {
 /// client that is `behind_mark` behind is cut off rather than waited for,
 /// as is one whose write fails; `send` is false from then on, and once the
 /// client has left. `release` it exactly once.
-pub const Feed = struct {
+pub const Emitter = struct {
     gpa: std.mem.Allocator,
     mailbox: *Mailbox,
     /// The transport's, on the loop: the request, until the client is gone.
@@ -189,7 +189,7 @@ pub const Feed = struct {
     lock: std.atomic.Value(bool) = .init(false),
     /// Under `lock`: nothing more is posted.
     closed: bool = false,
-    /// A message's memory kept for the next, so a steady feed allocates nothing.
+    /// A message's memory kept for the next, so a steady emitter allocates nothing.
     spare: std.atomic.Value(?*Msg) = .init(null),
 
     /// What a client may leave unread before it is cut off.
@@ -200,7 +200,7 @@ pub const Feed = struct {
 
     pub const Msg = struct {
         post: Mailbox.Post,
-        feed: *Feed,
+        emitter: *Emitter,
         len: usize,
         cap: usize,
         /// The holder let go: the stream ends whole.
@@ -220,10 +220,10 @@ pub const Feed = struct {
         }
     };
 
-    /// The transport's, in the handler: a feed over `mailbox`'s client,
+    /// The transport's, in the handler: an emitter over `mailbox`'s client,
     /// its messages run by `on_loop`.
-    pub fn open(gpa: std.mem.Allocator, mailbox: *Mailbox, owner: *anyopaque, on_loop: *const fn (*Mailbox.Post) void) !*Feed {
-        const f = try gpa.create(Feed);
+    pub fn open(gpa: std.mem.Allocator, mailbox: *Mailbox, owner: *anyopaque, on_loop: *const fn (*Mailbox.Post) void) !*Emitter {
+        const f = try gpa.create(Emitter);
         f.* = .{ .gpa = gpa, .mailbox = mailbox, .owner = owner, .on_loop = on_loop };
         mailbox.expect(); // watched for as long as it's open, whatever is owed
         return f;
@@ -231,7 +231,7 @@ pub const Feed = struct {
 
     /// The transport's, on the loop, once the client is done with or
     /// gone: no `send` posts after this.
-    pub fn close(self: *Feed) void {
+    pub fn close(self: *Emitter) void {
         self.owner = null;
         self.acquire();
         self.closed = true;
@@ -240,33 +240,33 @@ pub const Feed = struct {
         self.unref();
     }
 
-    fn acquire(self: *Feed) void {
+    fn acquire(self: *Emitter) void {
         while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
     }
 
     /// Any thread: `pieces` as one write. False when the client is gone.
-    pub fn send(self: *Feed, pieces: []const []const u8) bool {
+    pub fn send(self: *Emitter, pieces: []const []const u8) bool {
         return self.post(pieces, false);
     }
 
     /// A server-sent event of one line of `data`; `name` null for a plain message.
-    pub fn event(self: *Feed, name: ?[]const u8, data: []const u8) bool {
+    pub fn event(self: *Emitter, name: ?[]const u8, data: []const u8) bool {
         if (name) |n| return self.post(&.{ "event: ", n, "\ndata: ", data, "\n\n" }, false);
         return self.post(&.{ "data: ", data, "\n\n" }, false);
     }
 
     /// The holder is done: the stream ends, unless it already has.
-    pub fn release(self: *Feed) void {
+    pub fn release(self: *Emitter) void {
         _ = self.post(&.{}, true);
         self.unref();
     }
 
-    fn post(self: *Feed, pieces: []const []const u8, finish: bool) bool {
+    fn post(self: *Emitter, pieces: []const []const u8, finish: bool) bool {
         var len: usize = 0;
         for (pieces) |piece| len += piece.len;
         const m = self.take(len) orelse return false;
         m.post = .{ .run = self.on_loop };
-        m.feed = self;
+        m.emitter = self;
         m.len = len;
         m.finish = finish;
         var at: usize = 0;
@@ -286,18 +286,18 @@ pub const Feed = struct {
             self.mailbox.expect(); // off the loop: it is watched while this is open
         }
         // Written from here where the transport can, with no thread woken,
-        // and outside the lock: that write may `close` the feed.
+        // and outside the lock: that write may `close` the emitter.
         self.mailbox.deliver(&m.post);
         return true;
     }
 
     /// The transport's, once a message has run.
-    pub fn drop(self: *Feed, m: *Msg) void {
+    pub fn drop(self: *Emitter, m: *Msg) void {
         self.give(m);
         self.unref();
     }
 
-    fn unref(self: *Feed) void {
+    fn unref(self: *Emitter) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         if (self.spare.swap(null, .acquire)) |m| self.free(m);
         self.gpa.destroy(self);
@@ -306,7 +306,7 @@ pub const Feed = struct {
     /// The spare if it fits. Allocating each on the writer's thread and
     /// freeing it on the loop's would hand the allocator's memory from
     /// one to the other for good.
-    fn take(self: *Feed, len: usize) ?*Msg {
+    fn take(self: *Emitter, len: usize) ?*Msg {
         if (self.spare.swap(null, .acquire)) |m| {
             if (m.cap >= len) return m;
             self.free(m);
@@ -319,12 +319,12 @@ pub const Feed = struct {
         return m;
     }
 
-    fn give(self: *Feed, m: *Msg) void {
+    fn give(self: *Emitter, m: *Msg) void {
         if (m.cap > spare_max) return self.free(m);
         if (self.spare.swap(m, .acq_rel)) |old| self.free(old);
     }
 
-    fn free(self: *Feed, m: *Msg) void {
+    fn free(self: *Emitter, m: *Msg) void {
         self.gpa.free(m.raw());
     }
 };
