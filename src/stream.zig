@@ -170,16 +170,14 @@ pub const BodyReader = struct {
     }
 };
 
-/// The feed this thread is inside a `post` of, if any.
-threadlocal var delivering: ?*Feed = null;
-
 /// An answer that outlives its handler (`Context.feed`): the handler, on
 /// the loop, hands it to the app, and any thread writes to it from then
 /// on, a server-sent event to each of a game's watchers say, with no task
 /// held per client. Each `send` is copied, and written from the sending
-/// thread where the transport can, on the client's loop otherwise. A client that is `behind_mark` behind is cut off rather than
-/// waited for, as is one whose write fails; `send` is false from then on,
-/// and once the client has left. `release` it exactly once.
+/// thread where the transport can, on the client's loop otherwise. A
+/// client that is `behind_mark` behind is cut off rather than waited for,
+/// as is one whose write fails; `send` is false from then on, and once the
+/// client has left. `release` it exactly once.
 pub const Feed = struct {
     gpa: std.mem.Allocator,
     mailbox: *Mailbox,
@@ -213,9 +211,38 @@ pub const Feed = struct {
         }
 
         fn room(m: *Msg) []u8 {
-            return @as([*]u8, @ptrCast(m))[@sizeOf(Msg)..][0..m.cap];
+            return m.raw()[@sizeOf(Msg)..];
+        }
+
+        /// The allocation: this, then `cap` bytes.
+        fn raw(m: *Msg) []align(@alignOf(Msg)) u8 {
+            return @as([*]align(@alignOf(Msg)) u8, @ptrCast(m))[0 .. @sizeOf(Msg) + m.cap];
         }
     };
+
+    /// The transport's, in the handler: a feed over `mailbox`'s client,
+    /// its messages run by `on_loop`.
+    pub fn open(gpa: std.mem.Allocator, mailbox: *Mailbox, owner: *anyopaque, on_loop: *const fn (*Mailbox.Post) void) !*Feed {
+        const f = try gpa.create(Feed);
+        f.* = .{ .gpa = gpa, .mailbox = mailbox, .owner = owner, .on_loop = on_loop };
+        mailbox.expect(); // watched for as long as it's open, whatever is owed
+        return f;
+    }
+
+    /// The transport's, on the loop, once the client is done with or
+    /// gone: no `send` posts after this.
+    pub fn close(self: *Feed) void {
+        self.owner = null;
+        self.acquire();
+        self.closed = true;
+        self.lock.store(false, .release);
+        self.mailbox.forget();
+        self.unref();
+    }
+
+    fn acquire(self: *Feed) void {
+        while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+    }
 
     /// Any thread: `pieces` as one write. False when the client is gone.
     pub fn send(self: *Feed, pieces: []const []const u8) bool {
@@ -238,41 +265,30 @@ pub const Feed = struct {
         var len: usize = 0;
         for (pieces) |piece| len += piece.len;
         const m = self.take(len) orelse return false;
-        m.* = .{ .post = .{ .run = self.on_loop }, .feed = self, .len = len, .cap = m.cap, .finish = finish };
+        m.post = .{ .run = self.on_loop };
+        m.feed = self;
+        m.len = len;
+        m.finish = finish;
         var at: usize = 0;
         for (pieces) |piece| {
             @memcpy(m.room()[at..][0..piece.len], piece);
             at += piece.len;
         }
-        while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
-        defer self.lock.store(false, .release);
-        if (self.closed) {
-            self.give(m);
-            return false;
+        {
+            self.acquire();
+            defer self.lock.store(false, .release);
+            if (self.closed) {
+                self.give(m);
+                return false;
+            }
+            if (finish) self.closed = true;
+            _ = self.refs.fetchAdd(1, .monotonic);
+            self.mailbox.expect(); // off the loop: it is watched while this is open
         }
-        if (finish) self.closed = true;
-        _ = self.refs.fetchAdd(1, .monotonic);
-        self.mailbox.expect(); // off the loop: it is watched while this is open
-        // Written from here where the transport can, with no thread woken.
-        // That may end the feed, which is `shut` on this thread.
-        const outer = delivering;
-        delivering = self;
-        defer delivering = outer;
+        // Written from here where the transport can, with no thread woken,
+        // and outside the lock: that write may `close` the feed.
         self.mailbox.deliver(&m.post);
         return true;
-    }
-
-    /// The transport's, on the loop: no `send` posts after this.
-    pub fn shut(self: *Feed) void {
-        self.owner = null;
-        // Inside its own `post`: the lock is this thread's already.
-        if (delivering == self) {
-            self.closed = true;
-            return;
-        }
-        while (self.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
-        self.closed = true;
-        self.lock.store(false, .release);
     }
 
     /// The transport's, once a message has run.
@@ -281,7 +297,7 @@ pub const Feed = struct {
         self.unref();
     }
 
-    pub fn unref(self: *Feed) void {
+    fn unref(self: *Feed) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         if (self.spare.swap(null, .acquire)) |m| self.free(m);
         self.gpa.destroy(self);
@@ -295,9 +311,10 @@ pub const Feed = struct {
             if (m.cap >= len) return m;
             self.free(m);
         }
-        const cap = @max(len, spare_min);
-        const raw = self.gpa.alignedAlloc(u8, .of(Msg), @sizeOf(Msg) + cap) catch return null;
-        const m: *Msg = @ptrCast(raw.ptr);
+        // A size class, so messages that vary a little share a spare.
+        const cap = if (len > spare_max) len else std.math.ceilPowerOfTwoAssert(usize, @max(len, spare_min));
+        const bytes = self.gpa.alignedAlloc(u8, .of(Msg), @sizeOf(Msg) + cap) catch return null;
+        const m: *Msg = @ptrCast(bytes.ptr);
         m.cap = cap;
         return m;
     }
@@ -308,7 +325,7 @@ pub const Feed = struct {
     }
 
     fn free(self: *Feed, m: *Msg) void {
-        self.gpa.free(@as([*]align(@alignOf(Msg)) u8, @ptrCast(m))[0 .. @sizeOf(Msg) + m.cap]);
+        self.gpa.free(m.raw());
     }
 };
 

@@ -605,6 +605,21 @@ const Live = struct {
         }
         return error.Timeout;
     }
+
+    /// Two events, then the end.
+    fn writeTwo(feed: *http.Feed) bool {
+        defer feed.release();
+        return feed.event("tick", "1") and feed.send(&.{ "data: ", "2", "\n\n" });
+    }
+
+    /// Until a write to `feed` is refused: its client has left.
+    fn untilRefused(feed: *http.Feed) !void {
+        var tries: u32 = 0;
+        while (feed.event(null, "still there?")) : (tries += 1) {
+            if (tries == 5000) return error.Timeout;
+            sys.sleepNs(std.time.ns_per_ms);
+        }
+    }
 };
 
 test "a feed: written from another thread after its handler returned, ended by release, false once the client left" {
@@ -621,11 +636,9 @@ test "a feed: written from another thread after its handler returned, ended by r
         var buf: [4096]u8 = undefined;
         var len: usize = 0;
         const reader = try std.Thread.spawn(.{}, support.fetchInto, .{ server.port(), "GET /live HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &buf, &len });
-        const feed = try live.opened();
-        try std.testing.expect(feed.event("tick", "1"));
-        try std.testing.expect(feed.send(&.{ "data: ", "2", "\n\n" }));
-        feed.release();
+        const wrote = Live.writeTwo(try live.opened());
         reader.join();
+        try std.testing.expect(wrote);
         const got = buf[0..len];
         try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 200 "));
         try std.testing.expect(std.mem.indexOf(u8, got, "text/event-stream") != null);
@@ -639,10 +652,47 @@ test "a feed: written from another thread after its handler returned, ended by r
         const gone = try live.opened();
         defer gone.release();
         sys.close(fd);
-        var tries: u32 = 0;
-        while (gone.event(null, "still there?")) : (tries += 1) {
-            if (tries == 2000) return error.Timeout;
-            sys.sleepNs(std.time.ns_per_ms);
-        }
+        try Live.untilRefused(gone);
     }
+}
+
+/// What the test's other thread does with the feed once it's open.
+fn writeAndRelease(live: *Live, failed: *bool) void {
+    const feed = live.opened() catch {
+        failed.* = true;
+        return;
+    };
+    failed.* = !Live.writeTwo(feed);
+}
+
+test "a feed over HTTP/3: written from another thread, ended by release, false once the client left" {
+    var live: Live = .{};
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.get("/live", &live, Live.open);
+    const server = try http.Server.create(gpa, &router, .{ .tls = .{
+        .cert_path = "../quic-zig/interop/browser/certs/server.crt",
+        .key_path = "../quic-zig/interop/browser/certs/server.key",
+    } });
+    defer server.destroy();
+    var client: ClientLoop = .{ .loop = try .init(.{}) };
+    defer client.loop.deinit();
+
+    // Read to its end by a client that stays.
+    var failed = false;
+    const writer = try std.Thread.spawn(.{}, writeAndRelease, .{ &live, &failed });
+    var stays: http.testing.Http3 = .{ .path = "/live" };
+    const fetched = stays.fetch(gpa, &client.loop, server.port(), &client);
+    writer.join();
+    try fetched;
+    try std.testing.expect(!failed);
+    try expectEqualStrings("200", &stays.status);
+    try expectEqualStrings("event: tick\ndata: 1\n\ndata: 2\n\n", stays.text());
+
+    // One that leaves with the head: writes to it stop being taken.
+    var leaves: http.testing.Http3 = .{ .path = "/live", .head_only = true };
+    try leaves.fetch(gpa, &client.loop, server.port(), &client);
+    const gone = try live.opened();
+    defer gone.release();
+    try Live.untilRefused(gone);
 }

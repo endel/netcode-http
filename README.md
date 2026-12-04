@@ -450,6 +450,7 @@ if (!feed.event("score", json)) game.dropWatcher(feed); // which releases it
 
 A write is false once the client has left, or was cut off for being
 `Feed.behind_mark` (256 KiB) behind: a feed never waits for a slow client.
+It is the same over HTTP/1.1 and HTTP/3.
 With the `.shared` scheduler the write is made from the calling thread
 when the connection is idle, so it is as punctual as that thread is.
 

@@ -358,18 +358,19 @@ pub const Host = struct {
     fn openFeed(call: *context.Call) anyerror!*Feed {
         const p: *Pending = @alignCast(@fieldParentPtr("call", call));
         if (p.off != null or call.loop != null) return error.NotOnLoop;
-        if (p.feed != null or call.response.answered) return error.Answered;
+        if (call.response.answered) return error.Answered; // a feed's included
         const ex = p.ex orelse return error.Closed;
         const mailbox = ex.mailbox orelse return error.NotStreamable;
-        const gpa = p.arena.child_allocator;
-        const f = try gpa.create(Feed);
-        errdefer gpa.destroy(f);
         var one: [1]context.Header = undefined;
-        try ex.sendHead(call.response.status, try headOf(p, &one), null);
+        const head = try headOf(p, &one);
+        const f = try Feed.open(p.arena.child_allocator, mailbox, p, feedOnLoop);
+        errdefer {
+            f.close();
+            f.release(); // the holder's, which the handler never got
+        }
+        try ex.sendHead(call.response.status, head, null);
         call.response.streamed = true;
         call.response.answered = true;
-        f.* = .{ .gpa = gpa, .mailbox = mailbox, .owner = p, .on_loop = feedOnLoop };
-        mailbox.expect(); // watched for as long as it's open, whatever is owed
         p.feed = f;
         return f;
     }
@@ -392,9 +393,7 @@ pub const Host = struct {
     fn endFeed(p: *Pending) void {
         const f = p.feed.?;
         p.feed = null;
-        f.shut();
-        f.mailbox.forget();
-        f.unref();
+        f.close();
         release(p);
     }
 

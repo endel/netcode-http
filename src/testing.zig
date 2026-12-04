@@ -190,6 +190,8 @@ pub const Http3 = struct {
     into: ?[]u8 = null,
     len: usize = 0,
     done: bool = false,
+    /// Leave once the answer's head is in, its body unread: a client gone mid-stream.
+    head_only: bool = false,
 
     /// Sends it to `port` on `loop`, which a server there runs on, calling
     /// `step(stepper)` until the answer is in.
@@ -223,6 +225,7 @@ pub const Http3 = struct {
     }
     pub fn onHeaders(self: *Http3, _: *quic.event_loop.ClientSession, _: u64, headers: []const quic.qpack.Header) void {
         for (headers) |h| if (std.mem.eql(u8, h.name, ":status")) @memcpy(&self.status, h.value[0..3]);
+        if (self.head_only) self.done = true;
     }
     pub fn onData(self: *Http3, session: *quic.event_loop.ClientSession, _: u64, _: usize) void {
         const out: []u8 = self.into orelse &self.answer;
