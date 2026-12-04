@@ -1,6 +1,6 @@
 //! The ticker of `bench/sse`: an event every TICK_MS to each client of
 //! `/ticks`, counted from when it came. No task per client: a handler on
-//! the loop opens a `Feed`, and one thread writes to those whose time it
+//! the loop opens a `Emitter`, and one thread writes to those whose time it
 //! is. SCHED=shared or loops picks the server's scheduler.
 const std = @import("std");
 const http = @import("http");
@@ -12,16 +12,16 @@ const Ticker = struct {
     /// A slot per millisecond of the period: the clients due then.
     slots: []std.ArrayList(Sub),
 
-    const Sub = struct { feed: *http.Feed, tick: u64 = 0 };
+    const Sub = struct { emitter: *http.Emitter, tick: u64 = 0 };
 
     fn nowMs() u64 {
         return @intCast(@divFloor(quic.sys.nanoTimestamp(), std.time.ns_per_ms));
     }
 
-    fn add(t: *Ticker, feed: *http.Feed) !void {
+    fn add(t: *Ticker, emitter: *http.Emitter) !void {
         while (t.lock.swap(true, .acquire)) std.atomic.spinLoopHint();
         defer t.lock.store(false, .release);
-        try t.slots[nowMs() % t.slots.len].append(t.gpa, .{ .feed = feed });
+        try t.slots[nowMs() % t.slots.len].append(t.gpa, .{ .emitter = emitter });
     }
 
     /// macOS wakes an ordinary thread's sleep milliseconds late a few times
@@ -59,11 +59,11 @@ const Ticker = struct {
                 var i: usize = 0;
                 while (i < slot.items.len) {
                     const sub = &slot.items[i];
-                    if (sub.feed.event("tick", std.fmt.bufPrint(&buf, "{d}", .{sub.tick}) catch unreachable)) {
+                    if (sub.emitter.event("tick", std.fmt.bufPrint(&buf, "{d}", .{sub.tick}) catch unreachable)) {
                         sub.tick += 1;
                         i += 1;
                     } else {
-                        sub.feed.release();
+                        sub.emitter.release();
                         _ = slot.swapRemove(i);
                     }
                 }
@@ -74,8 +74,8 @@ const Ticker = struct {
 
 fn ticks(t: *Ticker, ctx: *http.Context(.{})) !void {
     try ctx.setHeader("Cache-Control", "no-cache");
-    const feed = try ctx.feed(200, "text/event-stream");
-    t.add(feed) catch feed.release();
+    const emitter = try ctx.emitter(200, "text/event-stream");
+    t.add(emitter) catch emitter.release();
 }
 
 fn envInt(env: anytype, name: []const u8, default: u32) !u32 {
