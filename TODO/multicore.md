@@ -114,17 +114,252 @@ It does not start the next group, even with time to spare.
     after 16 rounds; untuned.
   - `Pool.drain` polls, and waits out a callback that is running.
   - The seat's lock and `pending` need seq_cst (a request was left
-    unread about once in 100k on this Mac with less). Linux on x86 was
-    never run: the VM is arm64.
+    unread about once in 100k on this Mac with less). Run on x86 since:
+    see below.
   - No IOCP. Awake workers following load is step 5.
   - The abort seen once in a full Linux run didn't come back in 16 more.
+- 2026-12-02, group 4 (steps 5 and 6, and the benchmark run), in the
+  same session as group 3 at the owner's word. Landed, all unpushed:
+  parking in the shared queue and `Balance.preferred` on quic-zig's
+  `every-core` (which also joins steps 3 and 4), and `scheduler` on
+  http's `every-core`. Tests pass on macOS and Linux: quic-zig's suite,
+  the queue's tests 60 and 100 times over, http's suite against the
+  branch. **The benchmark run settled nothing**: the Mac was at a load
+  average of 17 to 29 from its desktop throughout (a terminal and a
+  browser near a core each, screen recording), and Axum's own `plaintext`
+  came out at 75k and 102k req/s in two runs against 140k the night
+  before. What was run:
+  - Topcoat, twice, the app built with `--fork` and otherwise as it is
+    (`../topcoat/benchmarks/results/20261202-185050-standard` and
+    `-190319-`). netcode-http passes `verify` (47 checks). Ahead of Axum
+    in most scenarios of both runs and behind in others, with no scenario
+    the same way round twice by a margin the noise doesn't cover.
+  - Minimal responders (`results/pool-follow-macos.txt`,
+    `pool-follow-linux.txt`), servers interleaved within a round. macOS,
+    10 threads: the queue's p99 is 6.3 ms at 20k iterations and 14.9 at
+    100k where dealing has 20.5 and 44.1, parked or not. Parking shows
+    no gain there: an empty handler did 79k req/s with it and 89k
+    without, at the same CPU per request; a quieter run earlier in the
+    day had 91k for both at 2.19 cores against 2.55
+    (`pool-follow-macos-earlier.txt`). Linux VM: a listener each is still
+    ahead on empty handlers (306k against 247k at 8 threads) and at 100k
+    iterations; the queue has the better tail at 8 threads and 20k (5.1
+    ms against 9.9).
+
+  Left open:
+  - The benchmark run itself, on a quiet machine: Topcoat, the
+    responders, HTTP/3, per-thread CPU. Nothing here says yet whether
+    the light scenarios are level with Axum or whether parking earns its
+    keep; `FOLLOW=0` on `h1-pool` is the comparison.
+  - Step 5 for owned connections is not done. Dealing new connections
+    to the awake workers only puts a burst of connections that arrives
+    before its load (a benchmark's, a browser's) on one worker and
+    leaves it there, since nothing moves a connection afterwards: it
+    needs the handover the plan put off, or it is worse than dealing in
+    turn. So too many workers still costs HTTP/3 throughput and tail.
+  - `event_loop.Pool` still can't use the queue: with `tls`, HTTP/1.1
+    stays a server per thread, and `scheduler` says so.
+  - A parked-to-be worker stays on the queue until an event reaches it:
+    one last request each on macOS, and on Linux, where epoll wakes the
+    last waiter first, it may never leave, which costs nothing there.
+  - Under `shared`, every WebSocket of an `http.Server` is on one
+    thread. One loop was chosen so a route reaches every socket; more
+    would need routes that reach across threads (`TODO/server.md`).
+  - `Pendings` takes a lock per request now, with `loops` too.
+  - Merge, push and http's pin: for the owner to say. http's
+    `every-core` can't merge to main before the pin moves.
+- 2026-12-02, x86_64 (the builder: Debian 12, kernel 6.1,
+  2 vCPUs of one Skylake core, 3 GiB; test binaries cross-built on the
+  Mac and copied, with the trees, to `/root/qz-every-core`, still there).
+  The queue's tests pass 100 times over, http's 85 five times, quic-zig's
+  other suites twice. That settles the open item of group 3: the queue
+  had only run on arm64. Two hardware threads can't say anything of
+  spreading over cores; the responders were run all the same, at one
+  and two workers with oha beside them (`results/pool-builder-x86.txt`,
+  the machine otherwise idle). Throughput is the same for the queue and
+  a listener each within 2% in every row. At two workers the queue has
+  the tail: p99 2.7 ms against 7.4 on empty handlers, 6.3 against 10.4
+  at 20k iterations, 13.8 against 16.4 at 100k. The real pool is 20 to
+  25% behind the bare responders on an empty handler, as on the Mac.
+  Tokio's responder beside it (`results/pool-builder-x86-tokio.txt`):
+  57k req/s on an empty handler against the pool's 45k, 24k against 21k
+  at 20k iterations, level at 100k. That responder parses nothing, so
+  it is the pool's own cost per request this shows, not Axum's: the
+  comparison of servers is Topcoat's, not run there (no Rust toolchain
+  on the machine).
+  - `handover: streams and datagrams carry on across it, and the client
+    moves to the new server's CIDs` times out there about one run in
+    four, on quic-zig's main (5e0d568) as on both branches: not this
+    work's, and not looked into. The build has no AES there (TLS on
+    ChaCha20 in software), which may be all it is.
+- 2026-12-02, Topcoat's benchmark on the builder
+  (`results/topcoat-builder-x86/`): Axum + Maud against the netcode-http
+  app on http's `every-core`, both built there, two workers each, oha on
+  the same two hardware threads, the machine otherwise idle, one 10 s
+  run a scenario; `verify` passes (47 checks). On Linux the app's
+  default is a listener each, so this is not the shared queue.
+  Requests per second, netcode-http over Axum: `api-list` 1.83,
+  `api-detail` 1.61, `api-cart` 1.19, `orders` 1.15, `plaintext` 1.09,
+  `detail` 0.94, `home` 0.92, `listing` 0.87, `about` 0.63 (18.5k
+  against 29.4k). Requests per CPU-second, median over scenarios: 8.8k
+  against 5.5k. p99 is higher than Axum's in six of nine (`about` 12.8
+  ms against 4.9, `api-detail` 9.8 against 5.0), lower in `api-cart`
+  and `api-list`. Peak memory 102 MiB against 58, on `orders`; idle
+  14 against 55. Left open: `about`, behind Axum on the Mac too, and
+  the HTML pages' tails; neither is about cores.
+- 2026-12-02, why `about` was behind, and the tails (builder again).
+  - Every HTML page cost an mmap and a munmap: the app's pages start
+    with a 32 KiB buffer from `ctx.arena`, a kept request's arena was
+    cut back to 8 KiB, and past smp_allocator's classes an allocation is
+    a mapping of its own (`strace -c`: one of each a request on
+    `/about`, none on `/health`). Fixed in http, 9f9aa72 on
+    `every-core`: `Pendings` keeps what a request used, up to 512 KiB
+    each and 8 MiB a pool. The app is unchanged.
+  - Topcoat again with it (`results/topcoat-builder-x86-fixed/`),
+    netcode-http over Axum in requests per second: `orders` 2.32,
+    `home` 1.98, `api-list` 1.89, `detail` 1.86, `listing` 1.71,
+    `api-detail` 1.44, `about` 1.38, `api-cart` 1.21, `plaintext` 1.07.
+    Ahead in all nine; before the fix, in five. `orders` peaks at 145
+    MiB now against 102, and Axum's 58.
+  - The p99 that is left is the scheduler's. With a listener each, p99
+    is above Axum's on `about` (8.9 ms against 4.2) and `api-detail`
+    (9.5 against 4.4). The same app with `.scheduler = .shared` patched
+    in (`results/topcoat-builder-x86-shared/`; the patch was for the run
+    only): p99 under Axum's in all nine (`about` 3.2, `api-detail` 3.0,
+    `plaintext` 2.1 against 3.0, `orders` 41 against 88), requests per
+    second within 7% of the listener each either way. Three rounds of
+    oha on `/about` alone agree: 2.5 ms against 8.9.
+  - So on this machine the queue is the better default on Linux too.
+    It is one core's two threads with the client on them; the 8-vCPU VM
+    had the queue 15 to 20% behind on empty handlers. Which of the two
+    a real multi-core Linux machine looks like is the open question
+    before `Balance.preferred` changes there.
+- 2026-12-02, the Mac, quiet enough: load average 5 before each run (a
+  system service, `ANECompilerService`, on one core throughout, and the
+  terminal on half of one), against 17 to 29 for the run that was
+  spoiled. Both `every-core` branches at f06328c and a4b0c63.
+  - Topcoat (`results/topcoat-macos/`), ten threads, the shared queue
+    as the app's default here; `verify` passes. The client is the limit
+    near 137k requests a second, where `plaintext`, `about` and the API
+    routes of all three apps sit level. Below it, netcode-http against
+    Axum + Maud: `home` 110k against 114k, `listing` 85k against 86k,
+    `detail` 102k against 109k, `orders` 28.4k against 19.6k. It does
+    that on fewer cores: 2.4 to 3.0 where Axum uses 2.7 to 5.6 (`orders`
+    4.9 against 6.8), 46k requests per CPU-second against 32k. p99 is
+    under 1 ms on every page but `orders` (0.80 `home`, 0.97 `listing`,
+    0.85 `detail`, against Axum's 1.07, 2.21, 1.40); `orders` 13.7 ms
+    against 12.0. Startup read 1089 ms once, not looked into.
+  - The responders (`results/pool-macos-quiet.txt`). Heavy handlers:
+    the queue's p99 at ten threads is 2.1 ms against the dealt loops'
+    6.7 (20k iterations) and 3.2 against 6.5 (100k), throughput within
+    2%; parking changes nothing there. Empty handlers: the pool is 20 to
+    25% under bare libxev and Tokio whichever way it balances (110k
+    against 144k at four threads), so that gap is `http1`'s per request,
+    not the queue's; the queue costs 17% more CPU per request than
+    dealing at four threads (45k against 54k a CPU-second). Without
+    parking, ten threads on empty handlers spend 3.65 cores for 96k;
+    with it, 2.54 for 109k.
+- 2026-12-02, whether parking holds the HTML pages back on the Mac: no.
+  `/products/1` at 64 connections, four interleaved rounds, load 6 to
+  12: Axum 90k on 3.9 cores, the queue 92k on 2.65, loops 90k on 2.5,
+  the queue with every worker awake 87k on 3.05, `busy_percent` 40 and
+  25 no better (86k, 85k). 256 connections give the same 84 to 89k for
+  all, 16 give 71 to 79k. So about 90k of a 32 KiB page is what this
+  machine's loopback and oha carry, and the 7% behind Axum in the
+  Topcoat run was the order of its runs. The lead that is there is in
+  cores, and in p99 (1.05 ms against 2.46).
+- 2026-12-02, `http1`'s cost per request beside the bare responders.
+  A profile on the Mac has parsing and dispatch at about 3% of the CPU
+  time, the rest in system calls, and `strace -c` on the builder counted
+  them: two `sendto` a request where libxev and Tokio make one,
+  `HttpRequest.respond` writing head and body apart. One `sendmsg` now
+  (quic-zig `every-core`). Builder, two threads, three rounds, requests
+  a second: a listener each 44k to 54k, the queue 42k to 56k, libxev 58k,
+  Tokio 55k. Mac, four threads: dealt 109k to 137k, the queue 107k to
+  133k, libxev and Tokio 143k; requests per CPU-second 55k to 77k dealt
+  and 45k to 63k on the queue. http's own path already made one send
+  (`strace` on `/health`), so Topcoat's numbers don't move with this.
+  What the queue still adds on Linux is an `epoll_pwait` a request, one
+  event a wait.
+- 2026-12-02, `orders` and its memory (builder).
+  - Topcoat's peak memory on Linux is the process's PSS once for each of
+    its threads: its sampler takes every task whose parent is in the
+    tree, and reads `smaps_rollup` for each. The 145 MiB was 47, three
+    threads; Axum's 58 is 19, three threads too. The ratio between apps
+    with as many threads holds, the figures don't. Not ours to fix; the
+    Mac's figures are RSS and right.
+  - Of our 47 MiB, about 30 were send buffers: a connection kept two of
+    the page's size, `pending` and `active` trading places at each send.
+    One now (quic-zig b91f40b): 52 MiB to 35 at the same 2.8k requests
+    a second, p99 48 ms. Against Axum's 19, what is left is the arenas'
+    budget (8 MiB a worker, the price of no mmap a request) and one
+    buffer a connection for what the kernel didn't take at once.
+- 2026-12-02, exploring with the Mac near idle (load 3 to 13, said
+  each time).
+  - Linux in the 8-CPU VM, after the one send: the pool level with
+    libxev on empty handlers (485k and 456k a listener each, 472k and
+    456k the queue, at four and eight threads), where the queue was 15
+    to 20% behind before. The queue's cost is CPU, 139k to 153k
+    requests a CPU-second against 150k to 181k. Heavy handlers at four
+    threads: p99 0.99 ms against 2.24. So nothing in throughput speaks
+    against `shared` as Linux's default any more; a machine of real
+    cores is still to say so.
+  - Several events a wait: the prototypes measured it (`linux-shared.txt`,
+    `shared.txt`): 9% at four threads on empty handlers, and heavy
+    handlers' p99 from 2.2 ms to 5.7 at ten. Not taken.
+  - The Mac's ceiling of about 137k is the machine's loopback, not oha:
+    two and four generators at once give the same total.
+  - With two generators, Axum passed the app on 32 KiB pages (103k
+    against 93k) while the app did 104k with three threads. Not parking
+    as such (off: 84k), not wake latency to be spun away (a worker
+    polling up to 200 us before sleeping changed nothing): too many
+    awake. `busy_percent` 60 kept about five for three cores of work.
+    At 85 (macOS only, quic-zig `every-core`): `/products/1` 90k to 95k
+    and 101k at 95, `/health` 127k to 139k, the listing 82k to 87k,
+    fewer cores each time; the responder on empty handlers 133k to 142k
+    and 62k to 84k a CPU-second, heavy handlers unchanged. In the VM 85
+    is 2 to 5% worse on empty handlers and in the heavy p99, so Linux
+    stays at 60.
+- 2026-12-02, Topcoat on the Mac with all of it in
+  (`results/topcoat-macos-2/`; quic-zig 5efffa1, http a4b0c63), load
+  average 2.8 at the start: netcode-http ahead of Axum + Maud in all
+  nine in requests a second (`orders` 1.65, `listing` 1.21, `detail`
+  1.13, `plaintext` 1.10, the rest 1.02 to 1.08), in p99 in all nine
+  (`listing` 1.17 ms against 2.85, `detail` 1.13 against 2.36, `orders`
+  10.9 against 14.2), on fewer cores in all nine (1.8 to 2.8, `orders`
+  4.4, against 2.5 to 4.9 and 5.9) and in peak memory (28 MiB against
+  35). 49k requests a CPU-second against 31k. `verify` passes. Startup
+  read 581 ms beside Axum's 620 and Topcoat's 433: the runner's first
+  launch of a fresh binary here, not the server (22 ms on the builder).
+  The shared-queue tests 100 runs of 100 on macOS and in the Linux VM,
+  http's suite 40 of 40 on macOS.
 
 ## Where the code is now
 
-quic-zig main is pushed and http is pinned to it; steps 3 and 4 are one
-unpushed commit each, on two quic-zig branches both cut from main; http's
-own commits are local.
+quic-zig main is pushed and http's main is pinned to it. Steps 3 to 5
+are on quic-zig's branch `every-core`, unpushed, and step 6 on http's
+branch of the same name, which needs it; http's own commits are local.
 
+- **quic-zig**, branch `every-core` at 8c561cc, worktree
+  `../quic-zig/.claude/worktrees/every-core`: `shared-queue` with
+  `connected-sockets` merged in, and on top of them:
+  - The shared queue parks the workers the load doesn't need
+    (`Options.follow_load`, `Pool.awake`): every 10 ms, as many stay as
+    would be 60% busy with the last window's work, and one more; more at
+    once, fewer one at a time after five windows. One parked worker has
+    the watch for when the awake are held by handlers, and dozes when a
+    window had no work.
+  - `Balance.preferred`: the queue on macOS, `auto` on Linux.
+  - A WebSocket upgrade goes to the pool's loops whatever the worker's
+    handlers take.
+- **http**, branch `every-core` at 1a53664: `Options.scheduler` (`auto`,
+  `loops`, `shared`) for plain HTTP/1.1 under `workers`; a queue worker's
+  handlers take no WebSocket, and a router with WebSocket routes gets one
+  loop beside the queue for them; `Pendings` is locked, a request's state
+  going back to the worker it came from. At 9f9aa72 it also keeps a
+  request's arena as large as the request needed, within a budget. Builds with
+  `--fork=../quic-zig/.claude/worktrees/every-core` only; main is
+  unchanged and builds against its pin.
 - **quic-zig**, branch `shared-queue` at ed2fa01, worktree
   `../quic-zig/.claude/worktrees/shared-queue`, cut from main:
   - `http1.Pool` with `balance = .shared` (`src/http1/shared.zig`,
@@ -362,6 +597,9 @@ a server's duties.
 
 ### 5. Awake workers follow load (quic-zig, both pools)
 
+Done for the shared queue; not for owned connections, and "Progress"
+says why.
+
 - Prototype: every 10 ms, workers needed = 1 + busy time / (window × 60%);
   grow at once, shrink by one after five windows below. Untuned: on Linux
   at 4 threads one heavy run was worse with it (8.3 ms against 6.8).
@@ -372,6 +610,9 @@ a server's duties.
   the numbers ask for it.
 
 ### 6. http
+
+Done on http's `every-core` for plain HTTP/1.1; see "Progress" for what
+`tls` still lacks.
 
 http owns no transport here: it passes `workers` to quic-zig's pools and
 adapts its own per-loop state. That state is the part to get right:
@@ -430,8 +671,9 @@ No `--fork`, no knobs in the app, defaults only.
   this repo by path.
 - `h1-pool/`: the responders' request on quic-zig's `http1.Pool`,
   `BALANCE` one of its (`pool-deal`, `pool-kernel`, `pool-shared` in
-  `run.py`). Build with `-Drelease --fork=<the shared-queue worktree>`
-  until http's pin has it.
+  `run.py`; `pool-shared-all` is `FOLLOW=0`, no worker parked). Build
+  with `-Drelease --fork=<the every-core worktree>` until http's pin
+  has it.
 - `h3-server/`: `/health` on `http.Server` with `workers` and `tls`,
   `http` in `h3.py` (`BIN=label=path` adds other builds of it, `Q` fixes
   the request rate). Build both with `-Drelease`: without it they are

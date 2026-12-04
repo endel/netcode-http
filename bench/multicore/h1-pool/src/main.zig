@@ -1,6 +1,6 @@
 //! The responders' request on quic-zig's `http1.Pool`, the real one: PORT,
 //! THREADS and WORK as theirs, BALANCE one of the pool's (`deal`, `kernel`,
-//! `shared`).
+//! `shared`), FOLLOW=0 to keep every worker of a shared queue awake.
 const std = @import("std");
 const quic = @import("quic");
 const http1 = quic.http1;
@@ -39,6 +39,7 @@ pub fn main() !void {
     var opts: http1.Pool.Options = .{ .workers = @intCast(envInt("THREADS", 1)), .balance = balance };
     // No WebSockets here: a shared queue needs no loops beside it.
     if (@hasField(http1.Pool.Options, "loops")) opts.loops = 0;
+    if (@hasField(http1.Pool.Options, "follow_load")) opts.follow_load = envInt("FOLLOW", 1) != 0;
     const pool = try http1.Pool.create(gpa, .{ .tls = false, .alt_svc = false, .port = @intCast(envInt("PORT", 8080)) }, .{ .quic_port = 0 }, opts);
     defer pool.destroy();
 
