@@ -9,6 +9,13 @@ it off with a reset. `ctx.emitter(status, type)` on the loop: an `Emitter` the
 app keeps and writes to from any thread, each write copied and posted to
 its client's loop, a client 256 KiB behind cut off. Left over:
 
+- **The emitter's API is not settled.** An app holding many repeats the
+  same work: a locked list, a loop that writes to each, and a `release`
+  for every one whose write came back false, exactly once. Candidates: a
+  group the library keeps (`add`, `broadcast`, leavers dropped by
+  itself), which is also where one copy of a message could serve every
+  client; a callback when a client leaves, in place of the false; and
+  `release` folded into that, so nothing is freed by hand.
 - An emitter's holder learns its client left only from a write that returns
   false; a callback on the loop would tell a quiet one.
 - A write is a copy and a post each (the memory is the emitter's own, kept).

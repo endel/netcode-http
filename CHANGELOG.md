@@ -4,7 +4,8 @@
 
 - `ctx.emitter(status, type)` answers with a stream that outlives its handler:
   the app keeps the `http.Emitter` and writes to it from any thread, so
-  server-sent events reach many clients with no task held for each.
+  server-sent events reach many clients with no task held for each. Over
+  HTTP/1.1 and HTTP/3. Its API is expected to change.
 - `http.Server` takes `workers`: served from several threads, each with an
   event loop and its share of the connections, HTTP/3 ones with `tls`; 0 is
   one per core. Handlers then run on all of them at once.

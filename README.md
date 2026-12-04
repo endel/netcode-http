@@ -435,24 +435,53 @@ open, so it suits a few clients each.
 
 A game pushing to many wants no task per client: `ctx.emitter(status, type)`,
 from a handler on the loop, is an answer that outlives its handler. The
-app keeps the `*http.Emitter` and writes to it from any thread, with `send`
-or `event(name, data)`, until it calls `release`, which ends the stream.
+handler returns at once; the app keeps the `*http.Emitter` and writes to
+it from any thread, with `send` or `event(name, data)`, until it calls
+`release`, which ends the stream.
 
 ```zig
-fn watch(game: *Game, ctx: *http.Context(.{})) !void {
-    const emitter = try ctx.emitter(200, "text/event-stream");
-    game.addWatcher(emitter) catch emitter.release();
-}
+/// The app's own: who is watching, and how they are told.
+const Scores = struct {
+    mutex: std.Thread.Mutex = .{},
+    watchers: std.ArrayList(*http.Emitter) = .empty,
 
-// The game's own thread, each tick:
-if (!emitter.event("score", json)) game.dropWatcher(emitter); // which releases it
+    /// GET /scores: the handler only opens the stream and files it.
+    fn watch(scores: *Scores, ctx: *http.Context(.{})) !void {
+        const emitter = try ctx.emitter(200, "text/event-stream");
+        scores.mutex.lock();
+        defer scores.mutex.unlock();
+        scores.watchers.append(gpa, emitter) catch emitter.release();
+    }
+
+    /// Any thread, whenever there is news: the game's own tick, say.
+    fn tell(scores: *Scores, json: []const u8) void {
+        scores.mutex.lock();
+        defer scores.mutex.unlock();
+        var i: usize = 0;
+        while (i < scores.watchers.items.len) {
+            const emitter = scores.watchers.items[i];
+            if (emitter.event("score", json)) {
+                i += 1;
+            } else { // its client left, or fell behind
+                emitter.release();
+                _ = scores.watchers.swapRemove(i);
+            }
+        }
+    }
+};
 ```
 
 A write is false once the client has left, or was cut off for being
-`Emitter.behind_mark` (256 KiB) behind: an emitter never waits for a slow client.
-It is the same over HTTP/1.1 and HTTP/3.
-With the `.shared` scheduler the write is made from the calling thread
-when the connection is idle, so it is as punctual as that thread is.
+`Emitter.behind_mark` (256 KiB) behind: an emitter never waits for a slow
+client. That false is the only notice the app gets, and each emitter is
+`release`d exactly once, by whoever holds it. It is the same over
+HTTP/1.1 and HTTP/3. With the `.shared` scheduler the write is made from
+the calling thread when the connection is idle, so it is as punctual as
+that thread is.
+
+This API is expected to change: keeping the list, noticing who left and
+releasing each by hand is what every app above repeats
+([TODO/streaming.md](TODO/streaming.md)).
 
 ## WebSockets
 
