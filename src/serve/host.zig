@@ -16,6 +16,7 @@ const reaper_mod = @import("reaper.zig");
 const Reaper = reaper_mod.Reaper;
 const context = @import("../context.zig");
 const Stream = @import("../stream.zig").Stream;
+const FiberIo = @import("../fiber_io.zig");
 const Emitter = @import("../stream.zig").Emitter;
 const BodyReader = @import("../stream.zig").BodyReader;
 const router_mod = @import("../router.zig");
@@ -24,6 +25,32 @@ const address = @import("../address.zig");
 
 /// A body of known length is reserved up to this much at its head.
 const eager_body = 1 << 20;
+
+/// A loop's fibers (`Server.Options.fibers`): their `Io`, what it hops to,
+/// and the host's requests on them.
+pub const LoopFibers = struct {
+    base: std.Io.Threaded,
+    io: FiberIo,
+    host: Host.Fibers,
+
+    /// On `loop`, before its thread runs it.
+    pub fn create(gpa: std.mem.Allocator, loop: *FiberIo.xev.Loop) !*LoopFibers {
+        const f = try gpa.create(LoopFibers);
+        errdefer gpa.destroy(f);
+        f.base = .init(gpa, .{});
+        errdefer f.base.deinit();
+        try f.io.init(gpa, loop, f.base.io(), 2);
+        f.host = .{ .io = &f.io };
+        return f;
+    }
+
+    /// Once the loop's thread is done, and nothing calls the host.
+    pub fn destroy(f: *LoopFibers, gpa: std.mem.Allocator) void {
+        f.io.deinit();
+        f.base.deinit();
+        gpa.destroy(f);
+    }
+};
 
 pub const Host = struct {
     router: *const Router,
@@ -39,6 +66,9 @@ pub const Host = struct {
     /// Where requests' state is kept between them: the app's, one per loop,
     /// as `sockets` is. Without one, each request's is allocated and freed.
     pendings: ?*Pendings = null,
+    /// Handlers that asked for `io` run as its fibers, on this loop's
+    /// thread, where they'd be tasks of the router's `Io`.
+    fibers: ?*Fibers = null,
 
     /// A request's own, from its head to its answer.
     const Pending = struct {
@@ -56,6 +86,10 @@ pub const Host = struct {
         content_length: ?u64,
         /// A blocking handler's, once it's started.
         off: ?*OffLoop = null,
+        /// Its handler, when it runs as a fiber.
+        fiber: ?*OnFiber = null,
+        /// What is left to send of a body past `writable_mark`.
+        rest: []const u8 = "",
         /// The answer, once the handler made it one: the request lives as long.
         emitter: ?*Emitter = null,
         /// A streamed body's bytes so far, against `max_body`.
@@ -89,6 +123,48 @@ pub const Host = struct {
         /// The handler returned an error: a stream it started is cut off.
         failed: bool = false,
         stream: Stream,
+    };
+
+    const OnFiber = struct {
+        future: std.Io.Future(void) = undefined,
+        state: enum { running, finished, leaving } = .running,
+        /// In `Fibers.done`.
+        next: ?*Pending = null,
+        stream: Stream,
+    };
+
+    /// The requests whose handlers are fibers of one loop's `Io`. A fiber
+    /// answers where it is; its request is freed between the loop's turns
+    /// (`onLoopTurn`): awaiting or canceling a fiber runs the others, and
+    /// the loop, which a callback must not.
+    pub const Fibers = struct {
+        io: *FiberIo,
+        /// To free: returned and answered (`finished`), or its client
+        /// left while it ran, to cancel first (`leaving`).
+        done: ?*Pending = null,
+        /// Requests whose fiber isn't freed yet, running or done.
+        unfreed: usize = 0,
+
+        /// Whether there was any to free.
+        fn collect(self: *Fibers) bool {
+            const io = self.io.io();
+            var any = false;
+            while (self.done) |p| : (any = true) {
+                const on = p.fiber.?;
+                self.done = on.next;
+                if (on.state == .leaving) on.future.cancel(io) else on.future.await(io);
+                self.unfreed -= 1;
+                release(p);
+            }
+            return any;
+        }
+
+        fn push(self: *Fibers, p: *Pending, state: @FieldType(OnFiber, "state")) void {
+            const on = p.fiber.?;
+            on.state = state;
+            on.next = self.done;
+            self.done = p;
+        }
     };
 
     pub fn init(gpa: std.mem.Allocator, router: *const Router) Host {
@@ -178,10 +254,11 @@ pub const Host = struct {
         };
         if ((ex.content_length orelse 0) > target.max_body) return fail(p, 413);
         if (target.streams_body) {
+            const io = self.ioFor(target) orelse return fail(p, 500);
             const reader = a.create(BodyReader) catch return fail(p, 500);
-            reader.* = .{ .io = target.runs_on.?.io };
+            reader.* = .{ .io = io };
             p.call.body = reader;
-            return spawn(p, target.runs_on.?);
+            return self.start(p);
         }
         if (ex.content_length) |n| p.body.ensureTotalCapacityPrecise(a, @min(n, eager_body)) catch return fail(p, 500);
     }
@@ -203,13 +280,100 @@ pub const Host = struct {
         p.body.appendSlice(a, data) catch fail(p, 500);
     }
 
-    pub fn onHttpEnd(_: *Host, ex: *Exchange) void {
+    pub fn onHttpEnd(self: *Host, ex: *Exchange) void {
         const p = pendingOf(ex) orelse return;
         if (p.call.body) |reader| return reader.end(null);
         p.call.request.body = p.body.items;
-        if (p.found.target.?.runs_on) |r| return spawn(p, r);
+        if (p.found.target.?.offLoop()) return self.start(p);
         p.found.run(&p.call);
         answer(p);
+    }
+
+    /// quic-zig's, on the loop's thread between the loop's turns: the
+    /// fibers that can run do, and those done with are freed.
+    pub fn onLoopTurn(self: *Host) void {
+        const f = self.fibers orelse return;
+        while (true) {
+            f.io.runReady();
+            if (!f.collect()) return;
+        }
+    }
+
+    /// Off the loop's callbacks: a fiber, or a task of its scope's `Io`.
+    fn start(self: *Host, p: *Pending) void {
+        const target = p.found.target.?;
+        if (self.fibersFor(target)) |f| return spawnFiber(p, f);
+        spawn(p, target.runs_on orelse return fail(p, 500)); // as `ioFor`
+    }
+
+    /// What its handler does its I/O with, off the loop. None when it
+    /// asked for `io` and there are no fibers here nor an `Io` of the
+    /// router's: `Server.create` refuses that.
+    fn ioFor(self: *const Host, target: *const Router.Target) ?std.Io {
+        if (self.fibersFor(target)) |f| return f.io.io();
+        return if (target.runs_on) |r| r.io else null;
+    }
+
+    /// A `blocking` scope's handlers stay its `Io`'s: they may block a thread.
+    fn fibersFor(self: *const Host, target: *const Router.Target) ?*Fibers {
+        return if (target.asks_io) self.fibers else null;
+    }
+
+    fn spawnFiber(p: *Pending, fibers: *Fibers) void {
+        const mailbox = p.ex.?.mailbox orelse return fail(p, 503);
+        const target = p.found.target.?;
+        if (target.gate) |g| if (!g.enter()) return fail(p, 503);
+        const on = p.arena.allocator().create(OnFiber) catch return fail(p, 500);
+        on.* = .{ .stream = .{ .call = &p.call, .post = .{ .run = streamOnLoop } } };
+        const io = fibers.io.io();
+        attach(p, io, mailbox, &on.stream);
+        p.fiber = on;
+        on.future = io.concurrent(runFiber, .{ p, fibers }) catch {
+            detach(p);
+            p.fiber = null;
+            if (target.gate) |g| g.leave();
+            return fail(p, 503);
+        };
+        fibers.unfreed += 1;
+    }
+
+    /// On the loop's thread, a stack of its own, outside the loop's
+    /// callbacks: it answers where it is.
+    fn runFiber(p: *Pending, fibers: *Fibers) void {
+        const on = p.fiber.?;
+        const gate = p.found.target.?.gate;
+        const result = if (gate) |g| gated(g, p) else p.found.call(&p.call);
+        if (gate) |g| g.leave();
+        p.call.io = .failing; // `after` runs here
+        p.call.loop = null;
+        if (on.state == .leaving) return; // its client left: `collect` frees it
+        var failed = false;
+        result catch |err| {
+            failed = true;
+            p.found.failWith(&p.call, err);
+        };
+        if (p.call.response.streamed) endStreamed(p, !failed) else respond(p);
+        fibers.push(p, .finished);
+    }
+
+    /// What a handler off the loop's callbacks reaches the loop with.
+    fn attach(p: *Pending, io: std.Io, mailbox: *Mailbox, stream: *Stream) void {
+        p.call.io = io;
+        p.call.loop = mailbox;
+        p.call.stream = stream;
+    }
+
+    fn detach(p: *Pending) void {
+        p.call.io = .failing;
+        p.call.loop = null;
+        p.call.stream = null;
+    }
+
+    /// Its head is out: finished whole, or cut off so the client can tell.
+    fn endStreamed(p: *Pending, whole: bool) void {
+        const ex = p.ex orelse return;
+        ex.user_data = null;
+        if (whole) ex.finish() else ex.abort();
     }
 
     /// What was written has been read: a file's answer, or a blocking
@@ -217,15 +381,20 @@ pub const Host = struct {
     pub fn onHttpWritable(_: *Host, ex: *Exchange) void {
         const p = pendingOf(ex) orelse return;
         if (p.call.response.file != null) return pump(p);
+        if (p.rest.len > 0) return pumpLarge(p);
         giveRoom(p, false);
     }
 
-    pub fn onHttpGone(_: *Host, ex: *Exchange) void {
+    pub fn onHttpGone(self: *Host, ex: *Exchange) void {
         const p = pendingOf(ex) orelse return;
         p.ex = null;
         if (p.emitter != null) return endEmitter(p);
         giveRoom(p, true);
         if (p.call.body) |reader| reader.end(error.Closed);
+        if (p.fiber) |on| {
+            if (on.state == .running) self.fibers.?.push(p, .leaving);
+            return;
+        }
         // Still running: cancel it. Otherwise its `done` is on the way.
         if (p.off) |off| {
             if (off.task.state.cmpxchgStrong(.running, .abandoned, .acq_rel, .acquire) == null) off.reaper.end(&off.task);
@@ -248,16 +417,12 @@ pub const Host = struct {
         } };
         mailbox.expect(); // done
         mailbox.expect(); // task.reaped
-        p.call.io = r.io;
-        p.call.loop = mailbox;
-        p.call.stream = &off.stream;
+        attach(p, r.io, mailbox, &off.stream);
         // Not `io.async`: with no thread free, Threaded runs that here, on the loop.
         off.task.future = r.io.concurrent(runOffLoop, .{off}) catch {
             mailbox.forget();
             mailbox.forget();
-            p.call.io = .failing;
-            p.call.loop = null;
-            p.call.stream = null;
+            detach(p);
             if (target.gate) |g| g.leave();
             return fail(p, 503);
         };
@@ -294,11 +459,7 @@ pub const Host = struct {
         p.call.loop = null;
         const state = off.task.state.load(.acquire);
         if (p.call.response.streamed) {
-            // Its head is out: finished whole, or cut off so the client can tell.
-            if (p.ex) |ex| {
-                ex.user_data = null;
-                if (state == .finished and !off.failed) ex.finish() else ex.abort();
-            }
+            endStreamed(p, state == .finished and !off.failed);
             if (state == .finished) off.reaper.end(&off.task);
             return;
         }
@@ -425,24 +586,63 @@ pub const Host = struct {
     fn answer(p: *Pending) void {
         if (p.emitter != null) return; // its answer is the emitter's, as it comes
         if (p.call.response.file != null and p.ex != null) return sendFile(p);
+        if (p.call.response.body.len > writable_mark and p.ex != null) return sendLarge(p);
         respond(p);
         release(p);
     }
 
-    fn sendFile(p: *Pending) void {
+    /// A body past the mark, in pieces as the client takes them: given
+    /// whole, the transport copies what the kernel won't take at once.
+    fn sendLarge(p: *Pending) void {
+        const body = p.call.response.body;
+        if (!sendHead(p, body.len)) return;
+        p.rest = body;
+        pumpLarge(p);
+    }
+
+    fn pumpLarge(p: *Pending) void {
         const ex = p.ex.?;
-        const res = &p.call.response;
+        while (p.rest.len > 0 and ex.answer == .body) {
+            // No more than brings it to the mark: what waits there is a copy.
+            const room = writable_mark -| ex.bufferedAmount();
+            if (room == 0) return;
+            const n = @min(p.rest.len, room);
+            ex.write(p.rest[0..n]) catch break;
+            p.rest = p.rest[n..];
+        }
+        if (p.rest.len > 0 and ex.answer == .body) return;
+        finish(p);
+    }
+
+    fn sendFile(p: *Pending) void {
+        if (sendHead(p, p.call.response.file.?.len)) pump(p);
+    }
+
+    /// The head of an answer whose body follows in pieces. False when it
+    /// couldn't go: the request is released.
+    fn sendHead(p: *Pending, len: u64) bool {
+        const ex = p.ex.?;
         var one: [1]context.Header = undefined;
         const headers = headOf(p, &one) catch {
             ex.user_data = null;
             ex.abort();
-            return release(p);
+            release(p);
+            return false;
         };
-        ex.sendHead(res.status, headers, res.file.?.len) catch {
+        ex.sendHead(p.call.response.status, headers, len) catch {
             ex.user_data = null;
-            return release(p);
+            release(p);
+            return false;
         };
-        pump(p);
+        return true;
+    }
+
+    /// The last piece is out, or the client left.
+    fn finish(p: *Pending) void {
+        const ex = p.ex.?;
+        ex.user_data = null;
+        ex.finish();
+        release(p);
     }
 
     /// A file's next pieces, while the client keeps up: `onHttpWritable`
@@ -462,9 +662,7 @@ pub const Host = struct {
             f.len -= n;
         }
         if (f.len > 0 and ex.answer == .body) return;
-        ex.user_data = null;
-        ex.finish();
-        release(p);
+        finish(p);
     }
 
     /// Sends the answer, its middleware's `after` first, unless the client left.
@@ -529,12 +727,12 @@ pub const Pendings = struct {
     /// What each keeps of its arena whatever the others do.
     const kept_bytes = 8 * 1024 - 64; // with the arena's header, inside smp_allocator's 8 KiB class
     /// What one may keep when its request needed more, a page of HTML
-    /// say: past smp_allocator's classes every allocation is a mapping
+    /// or an upload: past smp_allocator's classes every allocation is a mapping
     /// asked of the system and given back, a request at a time.
-    const large_bytes = 512 * 1024;
+    const large_bytes = 2 * 1024 * 1024;
     /// And all of a pool's together, so a burst of large requests
     /// doesn't stay in memory for good.
-    const large_budget = 8 * 1024 * 1024;
+    const large_budget = 32 * 1024 * 1024;
 
     /// Once its server has stopped, every request released.
     pub fn deinit(self: *Pendings) void {

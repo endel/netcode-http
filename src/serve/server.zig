@@ -21,6 +21,7 @@ const xev = event_loop.Xev;
 const Router = @import("../router.zig").Router;
 const Host = @import("host.zig").Host;
 const Pendings = @import("host.zig").Pendings;
+const Fibers = @import("host.zig").LoopFibers;
 const address = @import("../address.zig");
 const Sockets = @import("../websocket.zig").Sockets;
 
@@ -42,6 +43,7 @@ pub const Server = struct {
     timer_c: xev.Completion = .{},
     /// Null once it has stopped.
     thread: ?std.Thread = null,
+    fibers: ?*Fibers = null,
     mode: union(enum) {
         plain: struct { loop: xev.Loop, http: http1.Server },
         pool: struct { pool: Pool, workers: []Worker },
@@ -60,6 +62,7 @@ pub const Server = struct {
         sockets: Sockets = .{},
         pendings: Pendings = .{},
         app: App = undefined,
+        fibers: ?*Fibers = null,
     };
 
     pub const Options = struct {
@@ -85,8 +88,31 @@ pub const Server = struct {
         /// HTTP/1.1 over TLS and HTTP/3 on one port (TCP and UDP), these
         /// certificates' (PEM). Null: plain HTTP/1.1.
         tls: ?Tls = null,
+        /// Unsettled. Handlers whose context asks for `io` run as fibers
+        /// on the server's thread, with an `Io` of its own on its loop,
+        /// where they'd be tasks of the router's: waiting costs them no
+        /// thread, and no trip off the loop and back. One that computes,
+        /// or blocks without `ctx.io`, holds every other request: that is
+        /// a `blocking` scope's work, which keeps its threads. The router
+        /// needs no `useIo` then; its options still gate them if given. With
+        /// `workers` each has its own, on loops: not `scheduler.shared`.
+        /// `useIo`'s deadline isn't applied.
+        fibers: bool = false,
+
+        /// HTTP/3's transport, with `tls`.
+        quic: Quic = .{},
 
         pub const Tls = struct { cert_path: []const u8, key_path: []const u8 };
+
+        pub const Quic = struct {
+            /// A connection neither side has sent on for this long is closed.
+            idle_timeout_ms: u32 = 30_000,
+            /// Handshakes one address may have in progress; its new ones
+            /// past that are dropped until one ends. Null: quic-zig's
+            /// share of all. Raise it for a load generator, or many
+            /// clients behind one NAT.
+            handshakes_per_source: ?usize = null,
+        };
 
         pub const Scheduler = enum {
             /// What quic-zig prefers on this system
@@ -106,6 +132,7 @@ pub const Server = struct {
 
     /// Binds, then serves from a thread of its own until `destroy`.
     pub fn create(gpa: std.mem.Allocator, router: *const Router, opts: Options) !*Server {
+        if (router.needs_fibers and !opts.fibers) return error.RouterHasNoIo;
         const self = try gpa.create(Server);
         errdefer gpa.destroy(self);
         const trusted = try address.parseNetworks(gpa, opts.trusted_proxies);
@@ -132,6 +159,8 @@ pub const Server = struct {
                 .port = opts.port,
                 .cert_path = tls.cert_path,
                 .key_path = tls.key_path,
+                .max_idle_timeout = opts.quic.idle_timeout_ms,
+                .max_handshakes_per_source = opts.quic.handshakes_per_source,
                 .http1 = .{ .tls = true, .max_connections = opts.max_connections },
             });
             break :tls &t.server.own_loop;
@@ -151,6 +180,10 @@ pub const Server = struct {
         };
         errdefer self.stopped();
         // Before its thread starts: the loop is this thread's till then.
+        if (opts.fibers) {
+            self.fibers = try .create(gpa, loop);
+            self.host.fibers = &self.fibers.?.host;
+        }
         self.wake.wait(loop, &self.wake_c, Server, self, onWake);
         self.thread = try std.Thread.spawn(.{}, run, .{self});
         return self;
@@ -163,22 +196,27 @@ pub const Server = struct {
             .port = opts.port,
             .cert_path = tls.cert_path,
             .key_path = tls.key_path,
+            .max_idle_timeout = opts.quic.idle_timeout_ms,
+            .max_handshakes_per_source = opts.quic.handshakes_per_source,
             .http1 = .{ .tls = true, .max_connections = opts.max_connections },
-        }, .{ .workers = opts.workers }) } else .{ .plain = try .create(gpa, .{
-            .tls = false,
-            .port = opts.port,
-            .alt_svc = false,
-            .max_connections = opts.max_connections,
-        }, .{ .address = opts.address, .quic_port = opts.port }, .{
-            .workers = opts.workers,
-            .balance = switch (opts.scheduler) {
-                .auto => http1.Pool.Balance.preferred,
-                .loops => .auto,
-                .shared => .shared,
-            },
-            // Beside a shared queue, which serves no WebSocket.
-            .loops = if (self.host.router.hasUpgrades()) 1 else 0,
-        }) };
+        }, .{ .workers = opts.workers }) } else .{
+            .plain = try .create(gpa, .{
+                .tls = false,
+                .port = opts.port,
+                .alt_svc = false,
+                .max_connections = opts.max_connections,
+            }, .{ .address = opts.address, .quic_port = opts.port }, .{
+                .workers = opts.workers,
+                .balance = switch (opts.scheduler) {
+                    // A fiber needs a loop under it, which the queue's workers lack.
+                    .auto => if (opts.fibers) .auto else http1.Pool.Balance.preferred,
+                    .loops => .auto,
+                    .shared => if (opts.fibers) return error.FibersNeedLoops else .shared,
+                },
+                // Beside a shared queue, which serves no WebSocket.
+                .loops = if (self.host.router.hasUpgrades()) 1 else 0,
+            }),
+        };
         errdefer switch (pool) {
             inline else => |p| p.destroy(),
         };
@@ -193,6 +231,14 @@ pub const Server = struct {
             w.app = .{ .host = &w.host };
         }
         self.mode = .{ .pool = .{ .pool = pool, .workers = workers } };
+        errdefer for (workers) |*w| if (w.fibers) |f| f.destroy(gpa);
+        if (opts.fibers) for (workers, 0..) |*w, i| {
+            w.fibers = try .create(gpa, switch (pool) {
+                .plain => |p| p.eventLoop(i),
+                .tls => |p| p.server(i).eventLoop(),
+            });
+            w.host.fibers = &w.fibers.?.host;
+        };
         switch (pool) {
             .plain => |p| {
                 const handlers = try gpa.alloc(http1.Handlers, workers.len);
@@ -259,12 +305,15 @@ pub const Server = struct {
                     inline else => |pool| pool.destroy(),
                 }
                 for (p.workers) |*w| {
+                    if (w.fibers) |f| f.destroy(self.gpa);
                     w.sockets.deinit(self.gpa);
                     w.pendings.deinit();
                 }
                 self.gpa.free(p.workers);
             },
         }
+        // After what may still tell the host a request is gone.
+        if (self.fibers) |f| f.destroy(self.gpa);
         self.sockets.deinit(self.gpa);
         self.pendings.deinit();
         self.timer.deinit();
@@ -273,7 +322,7 @@ pub const Server = struct {
 
     fn run(self: *Server) void {
         switch (self.mode) {
-            .plain => |*p| while (!p.http.isStopped()) p.loop.run(.once) catch break,
+            .plain => |*p| p.http.run() catch {},
             .tls => |*t| t.server.run() catch |err| std.log.scoped(.http).err("server: {t}", .{err}),
             .pool => unreachable, // its threads are the pool's
         }
@@ -333,6 +382,9 @@ const App = struct {
     }
     pub fn onHttpWritable(self: *App, ex: *event_loop.Exchange) void {
         self.host.onHttpWritable(ex);
+    }
+    pub fn onLoopTurn(self: *App) void {
+        self.host.onLoopTurn();
     }
     pub fn onWsUpgrade(self: *App, req: *event_loop.WsRequest, path: []const u8) void {
         self.host.onWsUpgrade(req, path);

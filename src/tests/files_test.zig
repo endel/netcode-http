@@ -173,38 +173,60 @@ const ClientLoop = struct {
     }
 };
 
-test "files on servers: a large one over HTTP/1.1 to a client that falls behind, and over HTTP/3" {
-    const big = try gpa.alloc(u8, 1 << 20);
-    defer gpa.free(big);
-    for (big, 0..) |*b, i| b.* = @truncate(i *% 31);
-    var site: Site = try .init(&.{ .{ "big.bin", big }, .{ "small.txt", "over h3" } });
-    defer site.deinit();
-    const files: http.Files = .{ .io = io, .root = site.root };
-    var router: http.Router = .init(gpa);
-    defer router.deinit();
-    try router.static(&files);
-
-    const plain = try http.Server.create(gpa, &router, .{});
+/// `path` answers `big` whole: over HTTP/1.1 to a client that falls
+/// behind, and over HTTP/3, past the transport's mark on both.
+fn expectWhole(router: *http.Router, comptime path: []const u8, big: []const u8) !void {
+    const plain = try http.Server.create(gpa, router, .{});
     defer plain.destroy();
-    const buf = try gpa.alloc(u8, (1 << 20) + 4096);
+    const buf = try gpa.alloc(u8, big.len + 4096);
     defer gpa.free(buf);
-    const got = try support.fetchAfter(plain.port(), "GET /big.bin HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", buf, 200);
+    const got = try support.fetchAfter(plain.port(), "GET " ++ path ++ " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", buf, 200);
     try std.testing.expect(std.mem.indexOf(u8, got, "Content-Length: 1048576\r\n") != null);
     try std.testing.expect(std.mem.eql(u8, big, support.bodyOf(got)));
+    const head = try support.fetchAfter(plain.port(), "HEAD " ++ path ++ " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", buf, 0);
+    try std.testing.expect(std.mem.indexOf(u8, head, "Content-Length: 1048576\r\n") != null);
+    try expectEqualStrings("", support.bodyOf(head));
 
-    const tls = try http.Server.create(gpa, &router, .{ .tls = .{
+    const tls = try http.Server.create(gpa, router, .{ .tls = .{
         .cert_path = "../quic-zig/interop/browser/certs/server.crt",
         .key_path = "../quic-zig/interop/browser/certs/server.key",
     } });
     defer tls.destroy();
     var client: ClientLoop = .{ .loop = try .init(.{}) };
     defer client.loop.deinit();
-    var h3: http.testing.Http3 = .{ .path = "/small.txt" };
+    var h3: http.testing.Http3 = .{ .path = path, .into = buf };
     try h3.fetch(gpa, &client.loop, tls.port(), &client);
-    try expectEqualStrings("200", &h3.status);
-    try expectEqualStrings("over h3", h3.text());
-    // Past the transport's mark: the rest goes as the client reads it.
-    var h3_big: http.testing.Http3 = .{ .path = "/big.bin", .into = buf };
-    try h3_big.fetch(gpa, &client.loop, tls.port(), &client);
-    try std.testing.expect(std.mem.eql(u8, big, h3_big.text()));
+    try std.testing.expect(std.mem.eql(u8, big, h3.text()));
+}
+
+/// A megabyte no run of which repeats soon.
+fn megabyte() ![]u8 {
+    const big = try gpa.alloc(u8, 1 << 20);
+    for (big, 0..) |*b, i| b.* = @truncate(i *% 31);
+    return big;
+}
+
+test "files on servers: a large one over HTTP/1.1 to a client that falls behind, and over HTTP/3" {
+    const big = try megabyte();
+    defer gpa.free(big);
+    var site: Site = try .init(&.{.{ "big.bin", big }});
+    defer site.deinit();
+    const files: http.Files = .{ .io = io, .root = site.root };
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.static(&files);
+    try expectWhole(&router, "/big.bin", big);
+}
+
+fn largeAnswer(big: *const []const u8, ctx: *http.Context(.{})) !void {
+    ctx.sendOwned(200, "application/octet-stream", big.*);
+}
+
+test "a handler's large answer: whole over HTTP/1.1 to a client that falls behind, and over HTTP/3" {
+    const big: []const u8 = try megabyte();
+    defer gpa.free(big);
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.get("/big", &big, largeAnswer);
+    try expectWhole(&router, "/big", big);
 }

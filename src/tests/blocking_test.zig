@@ -454,3 +454,92 @@ test "destroy cancels a blocking handler still running, its client still waiting
     server.destroy();
     try std.testing.expect(db.canceled.load(.acquire));
 }
+
+const Where = struct {
+    loop: std.Thread.Id,
+
+    fn here(w: *Where) bool {
+        return std.Thread.getCurrentId() != w.loop;
+    }
+
+    /// Asks for io: off the loop, on the router's.
+    fn user(w: *Where, ctx: *http.Context(.{ .params = struct { id: u32 }, .io = true })) !struct { id: u32, off_loop: bool } {
+        try ctx.io.sleep(.fromMilliseconds(1), .awake);
+        return .{ .id = ctx.params.id, .off_loop = w.here() };
+    }
+
+    fn plain(w: *Where, _: *http.Context(.{})) !struct { off_loop: bool } {
+        return .{ .off_loop = w.here() };
+    }
+
+    fn forever(_: *Where, ctx: *http.Context(.{ .io = true })) !void {
+        try ctx.io.sleep(.fromSeconds(60), .awake);
+    }
+
+    fn upload(_: *Where, ctx: *http.Context(.{ .body = http.endpoint.BodyStream, .io = true })) !usize {
+        var buf: [16]u8 = undefined;
+        var total: usize = 0;
+        while (true) {
+            const n = try ctx.body.read(&buf);
+            if (n == 0) return total;
+            total += n;
+        }
+    }
+
+    const Api = struct {
+        pub const one = http.endpoint.get("/bound/:id", .{ .params = struct { id: u32 }, .result = u32 });
+    };
+
+    fn bound(_: *Where, ctx: *http.IoContextOf(Api.one)) !u32 {
+        try ctx.io.sleep(.fromMilliseconds(1), .awake);
+        return ctx.params.id;
+    }
+};
+
+test "a handler whose context asks for io runs on the router's, the others on the loop" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var w: Where = .{ .loop = std.Thread.getCurrentId() };
+
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    {
+        // Asked for with no `Io` to run on: only a server with fibers takes it.
+        var early: http.Router = .init(gpa);
+        defer early.deinit();
+        try early.get("/early", &w, Where.forever);
+        try std.testing.expectError(error.RouterHasNoIo, http.Server.create(gpa, &early, .{}));
+        try std.testing.expectError(error.IoAfterItsRoutes, early.useIo(threaded.io(), .{}));
+    }
+    try router.useIo(threaded.io(), .{});
+    try router.get("/users/:id", &w, Where.user);
+    try router.get("/plain", &w, Where.plain);
+    try router.post("/upload", &w, Where.upload);
+    try router.bind(Where.Api.one, &w, Where.bound);
+    var c: http.testing.Client = .init(gpa, &router);
+    defer c.deinit();
+
+    try expectEqualStrings("{\"id\":7,\"off_loop\":true}", (try c.get("/users/7")).body);
+    try expectEqualStrings("{\"off_loop\":false}", (try c.get("/plain")).body);
+    try expectEqualStrings("5", (try c.post("/upload", "hello")).body);
+    try expectEqualStrings("9", (try c.get("/bound/9")).body);
+}
+
+test "the router's io has a deadline of its own, and a scope's blocking still wins" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var other: std.Io.Threaded = .init(gpa, .{});
+    defer other.deinit();
+    var w: Where = .{ .loop = std.Thread.getCurrentId() };
+
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.useIo(threaded.io(), .{ .deadline = .fromMilliseconds(50) });
+    try router.get("/forever", &w, Where.forever);
+    try (try router.scope("/long").blocking(other.io(), .{})).get("/users/:id", &w, Where.user);
+    var c: http.testing.Client = .init(gpa, &router);
+    defer c.deinit();
+
+    try expectEqual(504, (try c.get("/forever")).status.?);
+    try expectEqualStrings("{\"id\":3,\"off_loop\":true}", (try c.get("/long/users/3")).body);
+}

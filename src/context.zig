@@ -280,14 +280,39 @@ fn typeKey(comptime T: type) *const anyopaque {
     }.key;
 }
 
-pub const Spec = endpoint.Spec;
+/// What a handler asks of its request: an endpoint's contract
+/// (`endpoint.Spec`), and what only the server knows.
+pub const Spec = struct {
+    params: type = struct {},
+    query: type = struct {},
+    body: type = void,
+    form: bool = false,
+    max_body: usize = 64 * 1024,
+    /// The handler does I/O that may block, with `ctx.io`: it runs as a
+    /// task on the router's `Io` (`Router.useIo`), off the event loop.
+    io: bool = false,
+
+    pub fn of(comptime e: endpoint.Spec, comptime io: bool) Spec {
+        var spec: Spec = .{ .io = io };
+        // By name: a field the contract gains and this lacks doesn't compile.
+        inline for (@typeInfo(endpoint.Spec).@"struct".field_names) |name| @field(spec, name) = @field(e, name);
+        return spec;
+    }
+
+    fn contract(comptime spec: Spec) endpoint.Spec {
+        var e: endpoint.Spec = .{};
+        inline for (@typeInfo(endpoint.Spec).@"struct".field_names) |name| @field(e, name) = @field(spec, name);
+        return e;
+    }
+};
 
 /// A handler's view of its request: `params`, `query` and `body` decoded
 /// as `spec` says, and the answer it sends.
 pub fn Context(comptime spec: Spec) type {
     return struct {
         const Self = @This();
-        pub const web_spec = spec;
+        pub const web_spec = spec.contract();
+        pub const web_io = spec.io;
 
         params: spec.params,
         query: spec.query,

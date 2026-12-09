@@ -226,6 +226,11 @@ pub const Router = struct {
     entries: std.ArrayList(Entry) = .empty,
     /// One per `Io` that `blocking` scopes run on.
     reapers: std.ArrayList(*Reaper) = .empty,
+    /// Where handlers that ask for `io` run (`useIo`), and their limits.
+    io: ?struct { runs_on: *Reaper, deadline_ns: ?u64, gate: ?*Gate } = null,
+    /// A route's handler asks for `io` and the router had none to give:
+    /// only a server with fibers serves it (`Server.Options.fibers`).
+    needs_fibers: bool = false,
 
     pub const Target = struct {
         /// Its path as it was added, prefix and all (`Call.route`).
@@ -244,12 +249,21 @@ pub const Router = struct {
         gate: ?*Gate = null,
         /// Its scope's own errors' answers, the innermost scope's first.
         errors: []const ErrorAnswer = &.{},
+        /// Its handler asked for `io` and its scope had none: a fiber where
+        /// the server has them (`Server.Options.fibers`), else a task of the
+        /// router's `Io`, which `runs_on` then is.
+        asks_io: bool = false,
         /// Its body is read as it arrives (`endpoint.BodyStream`): the handler starts at the head.
         streams_body: bool = false,
         /// A WebSocket route's hooks, its handler the upgrade's `open` (`Scope.ws`).
         ws_hooks: ?*const websocket.Hooks = null,
         /// Its endpoint's declared errors (`bind`): their `why` is the detail of an error with their status.
         failures: []const endpoint.Failure = &.{},
+
+        /// Whether its handler runs off the loop's callbacks.
+        pub fn offLoop(self: *const Target) bool {
+            return self.runs_on != null or self.asks_io;
+        }
     };
     /// `method` null: a WebSocket route's.
     const Entry = struct { method: ?Method, path: []const u8, target: *const Target };
@@ -276,6 +290,35 @@ pub const Router = struct {
     pub fn deinit(self: *Router) void {
         for (self.reapers.items) |r| r.stop();
         self.arena.deinit();
+    }
+
+    /// The router's `Io` for a route that asks for one and has none;
+    /// without, the route waits for a server's fibers.
+    fn giveIo(self: *Router, target: *Target) void {
+        if (!target.asks_io or target.runs_on != null) return;
+        const io = self.io orelse {
+            self.needs_fibers = true;
+            return;
+        };
+        target.runs_on = io.runs_on;
+        target.deadline_ns = io.deadline_ns;
+        target.gate = io.gate;
+    }
+
+    /// Handlers whose context asks for it (`http.Context(.{ .io = true })`)
+    /// run as tasks on `io`, off the event loop, and do their I/O with
+    /// `ctx.io`; the others stay on the loop. `opts` are theirs all
+    /// together, as a `blocking` scope's are its own. `io` outlives the
+    /// router.
+    ///
+    /// Not needed by a server with fibers (`Server.Options.fibers`), which
+    /// runs them on an `Io` of its own; one without is
+    /// `error.RouterHasNoIo`. Called at all, it is before such a route is
+    /// added (`error.IoAfterItsRoutes`).
+    pub fn useIo(self: *Router, io: std.Io, opts: Scope.BlockingOptions) !void {
+        if (self.needs_fibers) return error.IoAfterItsRoutes;
+        const s = try self.scope("").blocking(io, opts);
+        self.io = .{ .runs_on = s.runs_on.?, .deadline_ns = s.deadline_ns, .gate = s.gate };
     }
 
     fn reaperFor(self: *Router, io: std.Io) !*Reaper {
@@ -562,6 +605,7 @@ pub const Scope = struct {
                 try gates.append(a, .{ .from = from, .to = to });
                 break :copy to;
             };
+            self.router.giveIo(&target);
             try self.router.insert(e.method, try std.mem.concat(a, u8, &.{ self.prefix, e.path }), target);
         }
     }
@@ -571,10 +615,12 @@ pub const Scope = struct {
     }
 
     fn add(self: Scope, comptime method: Method, comptime pattern: []const u8, app: anytype, comptime handler: anytype, failures: []const endpoint.Failure) !void {
-        // A streamed body is read while it arrives: by a handler off the loop.
-        const streams = comptime route(pattern, handler).Ctx.web_spec.body == endpoint.BodyStream;
-        if (streams and self.runs_on == null) return error.BodyStreamNotBlocking;
         var target = self.targetFor(pattern, app, handler);
+        // A `blocking` scope's handlers are its `Io`'s, whatever they ask for.
+        target.asks_io = (comptime route(pattern, handler).Ctx.web_io) and target.runs_on == null;
+        self.router.giveIo(&target);
+        // A streamed body is read while it arrives: by a handler off the loop.
+        if (target.streams_body and !target.offLoop()) return error.BodyStreamNotBlocking;
         target.failures = failures;
         const path = try std.mem.concat(self.router.arena.allocator(), u8, &.{ self.prefix, pattern });
         return self.router.insert(method, path, target);
@@ -588,6 +634,7 @@ pub const Scope = struct {
     /// `{}` when `open` takes none. On the loop: not in a blocking scope.
     pub fn ws(self: Scope, comptime pattern: []const u8, app: anytype, comptime H: type) !void {
         if (self.runs_on != null) return error.WebSocketBlocking;
+        if (comptime route(pattern, H.open).Ctx.web_io) @compileError(pattern ++ ": a WebSocket's open runs on the loop, so its context can't ask for io");
         var target = self.targetFor(pattern, app, H.open);
         target.ws_hooks = websocket.Hooks.of(comptime route(pattern, H.open).App, H);
         return self.router.insert(null, try std.mem.concat(self.router.arena.allocator(), u8, &.{ self.prefix, pattern }), target);
@@ -664,7 +711,7 @@ pub const Scope = struct {
     /// contract: the handler takes `*http.ContextOf(e)` and returns `e.result`.
     pub fn bind(self: Scope, comptime e: endpoint.Endpoint, app: anytype, comptime handler: anytype) !void {
         const r = comptime route(e.path, handler);
-        if (r.Ctx != ContextOf(e)) @compileError(e.path ++ ": a handler bound to it takes *http.ContextOf(its endpoint)");
+        if (r.Ctx != ContextOf(e) and r.Ctx != IoContextOf(e)) @compileError(e.path ++ ": a handler bound to it takes *http.ContextOf(its endpoint), or *http.IoContextOf");
         if (r.Result != e.result) @compileError(e.path ++ ": its handler returns " ++ @typeName(r.Result) ++ ", not the endpoint's " ++ @typeName(e.result));
         return self.add(e.method, e.path, app, handler, e.errors);
     }
@@ -672,5 +719,10 @@ pub const Scope = struct {
 
 /// The context a handler bound to endpoint `e` takes.
 pub fn ContextOf(comptime e: endpoint.Endpoint) type {
-    return context.Context(e.spec);
+    return context.Context(.of(e.spec, false));
+}
+
+/// The same, for a handler that does blocking I/O with `ctx.io` (`Spec.io`).
+pub fn IoContextOf(comptime e: endpoint.Endpoint) type {
+    return context.Context(.of(e.spec, true));
 }
