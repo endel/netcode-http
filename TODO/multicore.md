@@ -510,7 +510,7 @@ build on the Mac).
 ### 2. A QUIC worker pool (quic-zig `event_loop`, new file beside it)
 
 Done, as "Where the code is now" says. The prototype's stall was not
-reproduced: the variant that stalled isn't in `h3-pool`. The wake is
+reproduced: the variant that stalled wasn't in `h3-pool`. The wake is
 batched another way, with an `idle` flag the giver reads after its push
 and the taker sets before a last look, and a three-thread test that sleeps
 the taker between bursts. A giver that decides from the ring's emptiness
@@ -518,7 +518,7 @@ before it pushes loses the wake-up when the taker empties the ring in
 between, which is the likely cause.
 
 What `SteerWorker`/`SteerRouter` do in the tests, exported:
-`bench/multicore/h3-pool/src/main.zig` is the shape, minus its shortcuts.
+`h3-pool` (below) was the shape, minus its shortcuts.
 
 - A server per worker, a QUIC-LB server id each, shared reset key and
   retry token key, an id range each (`id_base`).
@@ -667,8 +667,9 @@ No `--fork`, no knobs in the app, defaults only.
   `UTIL`); `udpecho.zig` shared against connected UDP sockets.
 - `tokio/`: the same responder, `MODE=mt` or `ct`.
 - `h3-quinn/`: `/health` on quinn + h3.
-- `h3-pool/`: the router-and-workers HTTP/3 prototype; builds against
-  this repo by path.
+- `h3-pool/`: the router-and-workers HTTP/3 prototype `results/h3pool.txt`
+  was measured on. Removed once `event_loop.Pool` did its work: in git
+  up to 4e358e6. `h3-server/` is what an app writes now.
 - `h1-pool/`: the responders' request on quic-zig's `http1.Pool`,
   `BALANCE` one of its (`pool-deal`, `pool-kernel`, `pool-shared` in
   `run.py`; `pool-shared-all` is `FOLLOW=0`, no worker parked). Build

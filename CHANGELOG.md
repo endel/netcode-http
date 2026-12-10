@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A handler asks for `io` in its context, `http.Context(.{ .io = true })`,
+  and does its I/O with `ctx.io` wherever its route is: on the router's
+  `Io` (`router.useIo`), with no `blocking` scope to put it in.
+- `http.Server` takes `fibers`, experimental: those handlers run as fibers
+  on the server's own threads, waiting without holding one, and the router
+  needs no `useIo`. A third of the CPU per request of the same handler on
+  threads. With `workers` too, though not `scheduler = .shared`.
+  `http.testing.Client` runs them the same way.
+  [How it works](DECISIONS/fibers.md).
+- `http.Server` takes `quic`: HTTP/3's idle timeout, and how many
+  handshakes one address may have in progress.
+- A handler's answer over 64 KiB is sent in pieces as the client takes them, and a
+  request body up to 2 MiB reuses its memory: a 1 MiB upload over HTTP/1.1
+  costs a fifth of the CPU it did.
 - `ctx.emitter(status, type)` answers with a stream that outlives its handler:
   the app keeps the `http.Emitter` and writes to it from any thread, so
   server-sent events reach many clients with no task held for each. Over

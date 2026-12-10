@@ -409,6 +409,44 @@ A scope's `max_running` runs fewer at once than the `Io` takes, one compile
 at a time say: `max_waiting` more wait their turn (64 unless it says), the
 rest are 503. A wait is canceled as running would be.
 
+### Handlers that only wait
+
+Most handlers that leave the loop don't block a thread, they wait: a
+query, a call to another service. Such a handler asks for `io` in its
+context, wherever its route is:
+
+```zig
+fn user(app: *App, ctx: *http.Context(.{ .io = true, .params = struct { id: u64 } })) !User {
+    return app.db.fetchUser(ctx.io, ctx.params.id);
+}
+
+try router.get("/users/:id", &app, user);
+const server = try http.Server.create(gpa, &router, .{ .port = 8080, .fibers = true });
+```
+
+With `fibers`, experimental, it runs as a fiber on the loop's own thread:
+a stack of its own, giving the thread back whenever a `ctx.io` call waits.
+It costs what a handler on the loop costs, and no thread per request.
+Without, give the router an `Io` and it is a task there, as a `blocking`
+scope's are: `try router.useIo(threaded.io(), .{})`, before such a route.
+A server with neither is `error.RouterHasNoIo`.
+
+- A fiber that computes, or blocks without `ctx.io`, holds every request
+  on its loop: that work belongs in a `blocking` scope, which keeps its
+  threads whatever the server.
+- One worker's fibers and loop handlers share a thread, and a fiber only
+  yields in a `ctx.io` call: state touched between two needs no lock. It
+  does when the lock is held across a `ctx.io` call, with `workers`, or
+  when the handler may run on threads. Lock with `ctx.io`.
+- A client leaving cancels it, as above. `useIo`'s `deadline` isn't
+  applied to fibers yet.
+- With `workers` each has its own fibers, on loops: not with
+  `scheduler = .shared`.
+- `http.testing.Client` runs them as fibers too when the router has no
+  `Io`.
+
+How it works, and why: [DECISIONS/fibers.md](DECISIONS/fibers.md).
+
 ## Streams
 
 A blocking handler can answer as it goes: `ctx.stream(status, type)` sends
@@ -442,21 +480,22 @@ it from any thread, with `send` or `event(name, data)`, until it calls
 ```zig
 /// The app's own: who is watching, and how they are told.
 const Scores = struct {
-    mutex: std.Thread.Mutex = .{},
+    io: std.Io, // the app's: on the loop, `ctx.io` is `std.Io.failing`
+    mutex: std.Io.Mutex = .init,
     watchers: std.ArrayList(*http.Emitter) = .empty,
 
     /// GET /scores: the handler only opens the stream and files it.
     fn watch(scores: *Scores, ctx: *http.Context(.{})) !void {
         const emitter = try ctx.emitter(200, "text/event-stream");
-        scores.mutex.lock();
-        defer scores.mutex.unlock();
+        scores.mutex.lockUncancelable(scores.io);
+        defer scores.mutex.unlock(scores.io);
         scores.watchers.append(gpa, emitter) catch emitter.release();
     }
 
     /// Any thread, whenever there is news: the game's own tick, say.
     fn tell(scores: *Scores, json: []const u8) void {
-        scores.mutex.lock();
-        defer scores.mutex.unlock();
+        scores.mutex.lockUncancelable(scores.io);
+        defer scores.mutex.unlock(scores.io);
         var i: usize = 0;
         while (i < scores.watchers.items.len) {
             const emitter = scores.watchers.items[i];
@@ -579,7 +618,14 @@ pub fn onHttpGone(self: *App, ex: *quic.event_loop.Exchange) void {
 pub fn onHttpWritable(self: *App, ex: *quic.event_loop.Exchange) void {
     self.host.onHttpWritable(ex); // a stream's client caught up
 }
+pub fn onLoopTurn(self: *App) void {
+    self.host.onLoopTurn(); // with `host.fibers`: they run between the loop's turns
+}
 ```
+
+Fibers need `host.fibers`, an `http.quic.LoopFibers` made on the server's
+loop before its thread runs it, and quic-zig to run that loop (`run()` or
+a pool): a server driven by `tick()` never calls `onLoopTurn`.
 
 A request gets an arena of its own, freed once it's answered, or with an
 `http.quic.Pendings` kept per loop (`host.pendings`, as `http.Server` does)

@@ -4,7 +4,6 @@ OHA = os.environ.get("OHA_H3", "oha")  # cargo install oha --features http3
 CERTS = "../quic-zig/interop/browser/certs"
 SERVERS = {"netcode-http": lambda port, t: ([H + "/zig-out/bin/bench-server", "tls", str(port)], H, {}),
            "http": lambda port, t: ([S + "/h3-server/zig-out/bin/h3server", str(port), str(t)], S, {}),
-           "h3pool": lambda port, t: ([S + "/h3-pool/zig-out/bin/h3pool", str(port), str(t)], S, {}),
            "quinn": lambda port, t: ([S + "/h3-quinn/target/release/h3rs"], S, {"PORT": str(port), "THREADS": str(t), "CERTS": CERTS})}
 for kv in filter(None, os.environ.get("BIN", "").split(",")):  # BIN=label=/path/to/an/h3server,...: other builds of it
     SERVERS[kv.split("=")[0]] = lambda port, t, path=kv.split("=")[1]: ([path, str(port), str(t)], S, {})

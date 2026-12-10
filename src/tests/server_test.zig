@@ -416,6 +416,28 @@ const ClientLoop = struct {
     }
 };
 
+test "with tls: HTTP/3's transport settings reach the server, alone and with workers" {
+    var router: http.Router = .init(gpa);
+    defer router.deinit();
+    try router.get("/hello", {}, hello);
+    var client: ClientLoop = .{ .loop = try .init(.{}) };
+    defer client.loop.deinit();
+    for ([_]u32{ 1, 2 }) |workers| {
+        const server = try http.Server.create(gpa, &router, .{
+            .workers = workers,
+            .tls = .{
+                .cert_path = "../quic-zig/interop/browser/certs/server.crt",
+                .key_path = "../quic-zig/interop/browser/certs/server.key",
+            },
+            .quic = .{ .idle_timeout_ms = 5_000, .handshakes_per_source = 1024 },
+        });
+        defer server.destroy();
+        var a: http.testing.Http3 = .{ .path = "/hello" };
+        try a.fetch(gpa, &client.loop, server.port(), &client);
+        try expectEqualStrings("hello", a.text());
+    }
+}
+
 test "with tls: HTTP/3 on its own thread and loop, and a drain that stops it once it's quiet" {
     var router: http.Router = .init(gpa);
     defer router.deinit();

@@ -30,6 +30,7 @@ pub const statusOf = context.statusOf;
 pub const Context = context.Context;
 /// What a handler bound to an endpoint takes (`Router.bind`).
 pub const ContextOf = router.ContextOf;
+pub const IoContextOf = router.IoContextOf;
 /// Endpoints' contracts, for code a server and its clients share.
 pub const endpoint = @import("endpoint");
 pub const Spec = context.Spec;
@@ -99,6 +100,7 @@ test {
     _ = @import("tests/e2e_test.zig");
     _ = @import("tests/server_test.zig");
     _ = @import("tests/blocking_test.zig");
+    _ = @import("tests/fibers_test.zig");
     _ = @import("tests/files_test.zig");
     _ = @import("tests/fuzz_test.zig");
     _ = middleware;

@@ -17,6 +17,7 @@ const context = @import("context.zig");
 const Router = @import("router.zig").Router;
 const Host = @import("serve/host.zig").Host;
 const Pendings = @import("serve/host.zig").Pendings;
+const LoopFibers = @import("serve/host.zig").LoopFibers;
 const getHeader = quic.http1.parser.getHeader;
 const Address = @import("address.zig").Address;
 
@@ -44,7 +45,9 @@ pub const Options = struct {
 };
 
 /// Answers live until `deinit`. One made off the loop, a `blocking` scope's,
-/// is waited for.
+/// is waited for. Handlers that ask for `io` on a router with none
+/// (`Router.useIo`) run as fibers on the client's thread, as a server with
+/// `fibers` runs them.
 pub const Client = struct {
     host: Host,
     arena: std.heap.ArenaAllocator,
@@ -56,6 +59,7 @@ pub const Client = struct {
     const Back = struct {
         loop: Loop,
         mailbox: Mailbox,
+        fibers: ?*LoopFibers,
     };
 
     pub fn init(gpa: std.mem.Allocator, router: *const Router) Client {
@@ -64,6 +68,7 @@ pub const Client = struct {
 
     pub fn deinit(self: *Client) void {
         if (self.back) |b| {
+            if (b.fibers) |f| f.destroy(self.host.gpa);
             b.mailbox.deinit();
             b.loop.deinit();
             self.host.gpa.destroy(b);
@@ -79,7 +84,10 @@ pub const Client = struct {
         b.loop = try .init(.{});
         errdefer b.loop.deinit();
         b.mailbox = try .init();
+        errdefer b.mailbox.deinit();
         b.mailbox.loop = &b.loop;
+        b.fibers = if (self.host.router.needs_fibers) try .create(self.host.gpa, &b.loop) else null;
+        if (b.fibers) |f| self.host.fibers = &f.host;
         self.back = b;
         return b;
     }
@@ -87,6 +95,7 @@ pub const Client = struct {
     pub fn request(self: *Client, method: context.Method, target: []const u8, opts: Options) !Answer {
         const back = try self.backOf();
         self.host.pendings = &self.pendings; // here: the client may have moved since init
+        self.host.onLoopTurn(); // this thread is the fibers' from here
         var fake: Fake = .{ .arena = self.arena.allocator() };
         const in6: *std.posix.sockaddr.in6 = @ptrCast(@alignCast(&fake.address));
         in6.* = .{ .port = 0, .flowinfo = 0, .addr = opts.peer.bytes, .scope_id = 0 };
@@ -104,12 +113,17 @@ pub const Client = struct {
         if (ex.passed) return .{ .status = null };
         if (ex.answer != .done and opts.body.len > 0) self.host.onHttpBody(&ex, opts.body);
         if (ex.answer != .done) self.host.onHttpEnd(&ex);
-        if (opts.leave and ex.answer != .done) {
-            self.host.onHttpGone(&ex);
-            while (back.mailbox.watching) try back.loop.run(.once);
-            return .{ .status = null };
+        const left = opts.leave and ex.answer != .done;
+        if (left) self.host.onHttpGone(&ex);
+        while (true) {
+            self.host.onLoopTurn();
+            const awaited = back.mailbox.watching and (left or ex.answer != .done);
+            // Its fibers freed too: they hold `ex`.
+            const fibers = if (self.host.fibers) |f| f.unfreed > 0 else false;
+            if (!awaited and !fibers) break;
+            try back.loop.run(.once);
         }
-        while (ex.answer != .done and back.mailbox.watching) try back.loop.run(.once);
+        if (left) return .{ .status = null };
         if (ex.answer != .done) return error.Unanswered;
         return .{ .status = fake.status, .headers = fake.headers.items, .body = fake.sent.items, .cut = fake.cut };
     }
