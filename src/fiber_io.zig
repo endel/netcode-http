@@ -286,7 +286,7 @@ const OpWait = struct {
     result: xev.Result = undefined,
     done: bool = false,
     timer: bool = false,
-    /// Stopped with no result: libxev's epoll drops a canceled fd operation without calling back.
+    /// Stopped with no result: libxev's epoll drops an fd operation canceled before the loop armed it, without calling back.
     dropped: bool = false,
 
     /// What stops this operation: io_uring removes a timer with an op of its own.
