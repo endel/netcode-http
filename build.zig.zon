@@ -4,8 +4,8 @@
     .fingerprint = 0x97780db217f6274d,
     .dependencies = .{
         .quic = .{
-            .url = "git+https://github.com/endel/quic-zig#1a34dac83c2f4bc4136de7b111198d3248fade66",
-            .hash = "quic-0.6.0-TPyrNMVTPACkmD_suM7RSGqg5eK7VF3r9oXx_853Nqxc",
+            .url = "git+https://github.com/endel/quic-zig#fcf61ea73394afec7799f09050e46312382bcf87",
+            .hash = "quic-0.6.0-TPyrNEVlPADzXgoB5hz47-cNNOos_pFLiw-TK0UYPc-P",
         },
     },
     .minimum_zig_version = "0.17.1",
